@@ -1,0 +1,134 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Scene</title>
+<style>
+  /* Every moving part is driven from seek(t): no CSS animation or transition. */
+  *, *::before, *::after { animation: none !important; transition: none !important; box-sizing: border-box; }
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #0c0d11;
+    font: 400 28px/1.4 system-ui, -apple-system, sans-serif; color: #e8eaf0; }
+  #stage { position: relative; width: 1920px; height: 1080px; overflow: hidden;
+    background: radial-gradient(1500px 1000px at 70% 20%, #2a3140, #161a22 55%, #0c0d11); }
+  /* The camera moves #world; captions and other screen-space overlays sit outside it. */
+  #world { position: absolute; inset: 0; transform-origin: 0 0; }
+  .card { position: absolute; border-radius: 16px; background: #1b1f29; box-shadow: 0 0 0 1px #ffffff1f, 0 30px 80px #000000a0; padding: 36px 44px; }
+  #left { left: 140px; top: 240px; width: 760px; height: 440px; }
+  #right { left: 1020px; top: 240px; width: 760px; height: 440px; }
+  .card h2 { margin: 0 0 18px; font-size: 22px; font-weight: 600; color: #8b90a0; text-transform: uppercase; letter-spacing: .08em; }
+  #typed { font: 30px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; }
+  #typed .caret { display: inline-block; width: 3px; height: 1.1em; margin-left: 2px; vertical-align: -.15em; background: #5b9dff; }
+  #result { opacity: 0; font-size: 34px; }
+  #caption { position: absolute; left: 50%; bottom: 56px; transform: translateX(-50%); padding: 14px 26px; border-radius: 999px;
+    background: #000000c0; border: 1px solid #ffffff22; font-size: 30px; white-space: nowrap; opacity: 0; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="world">
+    <div class="card" id="left"><h2>Input</h2><div id="typed"></div></div>
+    <div class="card" id="right"><h2>Output</h2><div id="result">Hello from scenemux.</div></div>
+  </div>
+  <div id="caption"></div>
+</div>
+<script>
+// ---------- Timeline ----------
+// Every time lives here, so retiming a beat is one edit.
+const T = {
+  type: [1.6, 3.6],
+  result: 4.6,
+  end: 7.5,
+};
+const DURATION = T.end;
+// Shown as blocks on the player's timeline; [ and ] jump between them.
+const SEGMENTS = [
+  { id: 'type', label: 'Type', start: 0, end: 4.2 },
+  { id: 'result', label: 'Result', start: 4.2, end: DURATION },
+];
+// [start, end, text]
+const CAPTIONS = [
+  [0.4, 4.0, 'Type something'],
+  [4.6, 7.2, 'See what it makes'],
+];
+
+// ---------- Helpers ----------
+const $ = (id) => document.getElementById(id);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = (x) => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const easeOut = (x) => 1 - Math.pow(1 - clamp(x), 3);
+// 0 → 1 → 0 over [a, b], fading for f seconds at each end.
+const win = (t, a, b, f) => clamp(Math.min((t - a) / f, (b - t) / f));
+const typed = (s, t, a, b) => s.slice(0, Math.round(s.length * clamp((t - a) / (b - a))));
+// An element's rect in #world coordinates, whatever the camera is doing.
+const world = $('world');
+function W(e) {
+  const r = e.getBoundingClientRect(), b = world.getBoundingClientRect(), k = b.width / world.offsetWidth;
+  return { x: (r.left - b.left) / k, y: (r.top - b.top) / k, w: r.width / k, h: r.height / k };
+}
+const pad = (r, p) => ({ x: r.x - p, y: r.y - p, w: r.w + 2 * p, h: r.h + 2 * p });
+
+// ---------- Camera ----------
+// Named shots, as world rects measured live from the layout.
+const SHOTS = {
+  wide: () => ({ x: 0, y: 0, w: 1920, h: 1080 }),
+  left: () => pad(W($('left')), 60),
+  right: () => pad(W($('right')), 60),
+};
+// [start, duration, shot, drift]: a move to the shot, then an optional slow
+// push (drift is the extra zoom reached by the next move).
+const CAMERA = [
+  [0, 0, 'wide'],
+  [0.8, .8, 'left', .04],
+  [4.2, .8, 'right', .03],
+  [6.6, .7, 'wide'],
+];
+const fit = (r) => ({ cx: r.x + r.w / 2, cy: r.y + r.h / 2, s: Math.min(1920 / r.w, 1080 / r.h) });
+function cameraAt(t) {
+  let i = 0; CAMERA.forEach((c, k) => { if (t >= c[0]) i = k; });
+  const [start, dur, shot, drift = 0] = CAMERA[i];
+  const to = fit(SHOTS[shot]());
+  window.__shot = shot;
+  if (i > 0 && t < start + dur) {
+    const prev = CAMERA[i - 1], from = fit(SHOTS[prev[2]]());
+    from.s *= 1 + (prev[3] ?? 0);
+    const p = ease((t - start) / dur);
+    window.__shot = `${prev[2]} → ${shot}`;
+    // Zoom interpolates in log space so it feels even.
+    return { cx: from.cx + (to.cx - from.cx) * p, cy: from.cy + (to.cy - from.cy) * p, s: Math.exp(Math.log(from.s) + (Math.log(to.s) - Math.log(from.s)) * p) };
+  }
+  const next = CAMERA[i + 1]?.[0] ?? DURATION;
+  return { ...to, s: to.s * (1 + drift * ease((t - start - dur) / (next - start - dur))) };
+}
+
+// ---------- Frame ----------
+const TEXT = 'make me a greeting';
+function seek(t) {
+  const caret = t < T.result && Math.floor(t * 2) % 2 === 0 ? '<span class="caret"></span>' : '';
+  $('typed').innerHTML = typed(TEXT, t, ...T.type) + caret;
+  const r = easeOut((t - T.result) / .5);
+  $('result').style.opacity = r;
+  $('result').style.transform = `translateY(${(1 - r) * 16}px)`;
+
+  // Layout first, then the camera, which measures it.
+  const cam = cameraAt(t);
+  window.__cam = cam;
+  world.style.transform = `translate(${960 - cam.cx * cam.s}px, ${540 - cam.cy * cam.s}px) scale(${cam.s})`;
+
+  const c = CAPTIONS.find(([a, b]) => t >= a && t < b);
+  $('caption').textContent = c?.[2] ?? '';
+  $('caption').style.opacity = c ? win(t, c[0], c[1], .3) : 0;
+}
+
+// ---------- Contract with scenemux ----------
+window.DURATION = DURATION;
+window.SEGMENTS = SEGMENTS;
+window.FPS = 60;
+window.seek = seek;
+// Extra lines for the player's annotations; the player adds the element
+// under the region itself.
+window.inspect = () => [`Camera: shot "${window.__shot}" at zoom ${window.__cam.s.toFixed(2)}`];
+// Fonts loaded and the first frame laid out before anything seeks.
+window.ready = document.fonts.ready.then(() => Promise.all([...document.fonts].map((f) => f.load()))).then(() => seek(0));
+</script>
+</body>
+</html>

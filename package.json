@@ -1,0 +1,13 @@
+{
+  "name": "scenemux",
+  "version": "0.1.0",
+  "description": "HTML scenes as video: a live player with annotations, a renderer and a single-file build",
+  "type": "module",
+  "bin": { "scenemux": "bin/scenemux.mjs" },
+  "files": ["bin", "src", "template", "skills"],
+  "engines": { "node": ">=20.11" },
+  "dependencies": {
+    "playwright-core": "1.58",
+    "sharp": "^0.35.5"
+  }
+}
