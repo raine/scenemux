@@ -137,7 +137,7 @@
 <div id="main">
   <div id="stage"><iframe id="frame"></iframe><div id="anno"></div><div id="hint">Drag over the frame to mark a region, or click a point · <button id="timeonly">↵ Just the time</button> · esc cancels</div>
     <div id="editor"><div class="meta" id="emeta"></div><textarea id="etext" placeholder="What should change here?"></textarea>
-      <div class="row"><button id="ecancel">Cancel</button><button class="primary" id="eadd">Add note ⌘↵</button></div></div>
+      <div class="row"><button id="ecancel">Cancel</button><button id="eadd" title="Add without copying (⇧⌘↵)">Add</button><button class="primary" id="ecopy" title="Add the note and copy it for the agent">Add &amp; copy ⌘↵</button></div></div>
     <div id="err"></div></div>
   <aside id="notes"><header>Annotations <span class="n" id="ncount"></span><span class="spacer"></span><button id="nclose" title="Close (N)">✕</button></header>
     <div id="list"></div>
@@ -613,7 +613,12 @@ function elementAt({ x, y, w, h }) {
   const text = (at.textContent ?? '').replace(/\s+/g, ' ').trim();
   return parts.join(' > ') + (text ? ` "${text.length > 70 ? text.slice(0, 70) + '…' : text}"` : '');
 }
-function addNote() {
+// Where the server writes screenshots, so a note knows its screenshot's path
+// before the screenshot is rendered.
+let shotDir = null;
+if (!INLINE && location.protocol !== 'file:') fetch('/__info').then((r) => r.json()).then((i) => { shotDir = i.annotations; }).catch(() => {});
+const shotPath = (n) => shotDir && `${shotDir}/${n.id}-t${n.t.toFixed(2)}.png`;
+function addNote({ copyIt = false } = {}) {
   const text = $('etext').value.trim();
   if (!text || !pending) return;
   const seg = segAt(t);
@@ -621,7 +626,11 @@ function addNote() {
   try { info = [...(frame.contentWindow.inspect?.(pending.rect) ?? []), ...(pending.rect ? [`Element at the center: ${elementAt(pending.rect)}`] : [])]; } catch {}
   const n = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, t: Number(t.toFixed(3)), frame: Math.round(t * FPS),
     seg: seg ? seg.label ?? seg.id : '', rect: pending.rect, text, info, status: 'rendering' };
+  n.shot = shotPath(n) ?? undefined;
   notes.push(n);
+  // Within the key or click that added it, while the page may still write
+  // to the clipboard.
+  if (copyIt) copy(noteCopy(n), 'Added and copied the note');
   saveNotes();
   stopDrawing();
   if (!$('notes').classList.contains('show')) toggleNotes();
@@ -635,15 +644,16 @@ async function shoot(n) {
     if (!res.ok) throw new Error(body.error ?? res.statusText);
     Object.assign(n, { shot: body.path, url: body.url, status: 'done' });
   } catch (e) {
-    Object.assign(n, { status: 'error', error: location.protocol === 'file:' ? 'Screenshots need the preview server (scenemux serve).' : String(e.message ?? e).split('\n')[0] });
+    Object.assign(n, { shot: undefined, status: 'error', error: location.protocol === 'file:' ? 'Screenshots need the preview server (scenemux serve).' : String(e.message ?? e).split('\n')[0] });
   }
   saveNotes();
   renderNotes();
 }
-$('eadd').onclick = addNote;
+$('eadd').onclick = () => addNote();
+$('ecopy').onclick = () => addNote({ copyIt: true });
 $('ecancel').onclick = stopDrawing;
 $('etext').onkeydown = (e) => {
-  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addNote(); }
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addNote({ copyIt: !e.shiftKey }); }
   else if (e.key === 'Escape') { e.preventDefault(); stopDrawing(); }
   e.stopPropagation();
 };
@@ -656,8 +666,10 @@ function toggleNotes() {
 function renderNotes() {
   $('ncount').textContent = notes.length || '';
   $('nbadge').textContent = notes.length ? `Notes ${notes.length}` : 'Notes';
-  $('ncopy').disabled = !notes.length || notes.some((n) => n.status === 'rendering');
-  $('ncopy').textContent = notes.some((n) => n.status === 'rendering') ? 'Rendering screenshots…' : 'Copy all for the agent';
+  // Without the server's root, paths are only known once screenshots finish.
+  const waiting = !shotDir && notes.some((n) => n.status === 'rendering');
+  $('ncopy').disabled = !notes.length || waiting;
+  $('ncopy').textContent = waiting ? 'Rendering screenshots…' : 'Copy all for the agent';
   $('list').innerHTML = notes.length ? notes.map((n, i) => `<div class="note" data-id="${n.id}">
       <div class="nh"><button class="ts mono" data-act="jump">${i + 1} · ${clock(n.t)}</button><span class="sg">${esc(n.seg)}</span><span class="spacer"></span>
         <button class="x" data-act="copy" title="Copy this note">Copy</button><button class="x" data-act="del" title="Delete">✕</button></div>
@@ -672,7 +684,7 @@ $('list').onclick = (e) => {
   const n = el && notes.find((x) => x.id === el.dataset.id);
   if (!n || !act) return;
   if (act === 'jump') jumpTo(n);
-  if (act === 'copy') copy(noteText(n, notes.indexOf(n)), 'Copied the note');
+  if (act === 'copy') copy(noteCopy(n), 'Copied the note');
   if (act === 'del') { notes = notes.filter((x) => x !== n); saveNotes(); renderNotes(); }
 };
 $('list').onmouseover = (e) => { const id = e.target.closest('.note')?.dataset.id ?? null; if (id !== hoverId) { hoverId = id; renderMarks(); } };
@@ -690,10 +702,11 @@ function noteText(n, i) {
     ...(n.info ?? []).map((l) => `- ${l}`),
     `- Screenshot${n.rect ? ' with the region outlined' : ''}: ${n.shot ?? 'not available'}`].join('\n');
 }
+const header = (what) => `${what} on ${scenePath}. Times are in scene seconds; regions are in its 1920×1080 frame.`;
 function allText() {
-  return [`Annotations on ${scenePath}. Times are in scene seconds; regions are in its 1920×1080 frame.`, '',
-    notes.map(noteText).join('\n\n')].join('\n');
+  return [header('Annotations'), '', notes.map(noteText).join('\n\n')].join('\n');
 }
+const noteCopy = (n) => [header('Annotation'), '', noteText(n, notes.indexOf(n))].join('\n');
 async function copy(text, done) {
   try { await navigator.clipboard.writeText(text); }
   catch {

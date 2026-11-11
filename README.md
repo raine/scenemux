@@ -59,11 +59,13 @@ a timeline, a camera with named shots, captions and typing.
   that only suit live playback, such as `will-change: transform` on its
   camera layer.
 - **Annotations:** A, then drag a region, click a point or press Enter for the
-  time only, and write a note. The server renders that frame with the region
-  outlined into `out/annotations/`. "Copy all for the agent" copies every note
-  as Markdown with its time, frame, segment, region, the element under it, the
-  scene's `inspect` lines and the screenshot path. Notes are kept in the
-  browser's local storage.
+  time only, and write a note. ⌘↵ adds the note and copies it for the agent
+  (⇧⌘↵ adds without copying); "Copy all for the agent" in the Notes panel
+  copies every note. Each is Markdown with its time, frame, segment, region,
+  the element under it, the scene's `inspect` lines and a screenshot path.
+  The server renders that frame with the region outlined into
+  `$TMPDIR/scenemux/annotations/`, since the screenshots are working material
+  for one review. Notes are kept in the browser's local storage.
 
 ## Server
 

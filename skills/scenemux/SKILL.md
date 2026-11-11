@@ -88,8 +88,8 @@ The scene is a 1920×1080 page that defines:
 ## Annotations from the user
 
 The user marks frames in the player (A, drag a region or press Enter for the
-time only) and pastes "Copy all for the agent". Each note has the time and
-frame, the segment, the region, the scene's `inspect` lines, the element
-under the region, and a screenshot path. Read the screenshot, find the code
-from the element and camera lines, fix it, then render a still at that time
-to confirm.
+time only) and pastes one note, copied as they add it, or all of them. Each
+note has the time and frame, the segment, the region, the scene's `inspect`
+lines, the element under the region, and a screenshot path in the temp
+directory. Read the screenshot, find the code from the element and camera
+lines, fix it, then render a still at that time to confirm.

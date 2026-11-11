@@ -4,6 +4,7 @@
 import { createServer } from 'node:http';
 import { watch, createReadStream, statSync, readdirSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve, relative, sep, extname, dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { shot } from './render.mjs';
 
 const MIME = {
@@ -15,6 +16,9 @@ const MIME = {
 // Directories whose changes never affect a scene.
 const SKIP = new Set(['node_modules', 'out', 'target', 'dist', 'build']);
 const PLAYER = join(import.meta.dirname, 'player.html');
+// Annotation screenshots are working material for one review, so they live in
+// the system's temp directory rather than beside the scene.
+const ANNOTATIONS = join(tmpdir(), 'scenemux', 'annotations');
 
 const toUrl = (p) => p.split(sep).join('/');
 
@@ -48,14 +52,14 @@ export function serve({ root, scene, port }) {
   });
 
   // { scene, t, rect, id }: that frame with the region outlined, written to
-  // <scene dir>/out/annotations/.
+  // ANNOTATIONS and served from /__annotations/.
   async function annotate(body) {
     const { scene, t, rect, id } = JSON.parse(body);
     const file = resolve(root, scene);
     if (!inside(file) || !/^[\w-]+$/.test(id)) return [403, { error: 'forbidden' }];
-    const out = join(dirname(file), 'out', 'annotations', `${id}-t${Number(t).toFixed(2)}.png`);
+    const name = `${id}-t${Number(t).toFixed(2)}.png`, out = join(ANNOTATIONS, name);
     await shot(file, Number(t), out, rect);
-    return [200, { path: out, url: '/' + toUrl(relative(root, out)) }];
+    return [200, { path: out, url: `/__annotations/${name}` }];
   }
 
   const server = createServer(async (req, res) => {
@@ -64,6 +68,15 @@ export function serve({ root, scene, port }) {
     if (url.pathname === '/') {
       res.writeHead(302, { location: `/__player?scene=${encodeURIComponent('/' + toUrl(relative(root, scene)))}` });
       return res.end();
+    }
+    if (url.pathname === '/__info') return json(200, { annotations: ANNOTATIONS });
+    if (url.pathname.startsWith('/__annotations/')) {
+      const name = url.pathname.slice('/__annotations/'.length);
+      if (!/^[\w.-]+\.png$/.test(name)) { res.writeHead(404); return res.end('not found'); }
+      const file = join(ANNOTATIONS, name);
+      if (!statSync(file, { throwIfNoEntry: false })?.isFile()) { res.writeHead(404); return res.end('not found'); }
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-cache' });
+      return createReadStream(file).pipe(res);
     }
     if (url.pathname === '/favicon.ico') { res.writeHead(204); return res.end(); }
     if (url.pathname === '/__player') {
