@@ -69,9 +69,14 @@ The scene is a 1920×1080 page that defines:
 2. Build the scene beat by beat. Check each with `scenemux stills` and read
    the PNGs; look at transitions mid-move, not only the holds.
 3. Start `scenemux serve` for the user. They scrub, loop segments
-   (double-click a timeline block), and annotate.
-4. Render a short clip (`--start --frames`) to check motion, then the full
-   video.
+   (double-click a timeline block), and annotate. The player is the review
+   surface: while the user is reviewing, check your changes with stills and
+   do not render the video.
+4. Render only when the user says the draft is ready or asks for the MP4.
+   A full render takes minutes. A short clip (`--start --frames`) is for
+   the user to judge motion when the player cannot keep up in real time;
+   you cannot see motion in a clip, so do not render one to check your
+   own work.
 5. For a website, ship the MP4; `scenemux build` gives a single HTML file
    for review without a server.
 
