@@ -53,6 +53,11 @@ a timeline, a camera with named shots, captions and typing.
   segments, L loops the current one (or double-click it), ? lists the keys.
 - The URL hash keeps the time, speed and loop, so a reload lands on the same
   frame. The scene reloads in place when it or any file it loaded changes.
+- Playback draws only the scene's own frames (60 a second by default), not
+  every display refresh, and the player stops its loop while paused. It sets
+  `data-scenemux="preview"` on the scene's `<html>`, so a scene can add hints
+  that only suit live playback, such as `will-change: transform` on its
+  camera layer.
 - **Annotations:** A, then drag a region, click a point or press Enter for the
   time only, and write a note. The server renders that frame with the region
   outlined into `out/annotations/`. "Copy all for the agent" copies every note

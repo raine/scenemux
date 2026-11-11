@@ -217,26 +217,52 @@ const range = () => {
 const segAt = (x) => scene?.segments.find((s) => x >= s.start && x < s.end) ?? scene?.segments.at(-1);
 const clock = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${(s % 60).toFixed(2).padStart(5, '0')}`;
 
+// What the screen shows now. A call to show() only touches what changed, and
+// the scene only redraws when the frame number does: the display refreshes at
+// 60–240 Hz, but the scene has FPS distinct frames a second, and redrawing
+// one (even unchanged) makes Chrome raster the whole zoomed scene again.
+let drawn = {};
+const invalidate = () => { drawn = {}; };
+const put = (key, value, apply) => { if (drawn[key] !== value) { drawn[key] = value; apply(value); } };
+let hashAt = 0;
 function show() {
   if (!scene) return;
-  try { scene.seek(t); $('err').style.display = 'none'; }
-  catch (e) { $('err').textContent = e.stack ?? String(e); $('err').style.display = 'block'; }
-  $('head').style.left = `${(t / scene.duration) * 100}%`;
-  $('time').innerHTML = `${clock(t)} <span class="dur">/ ${clock(scene.duration)}</span>`;
-  $('frameno').textContent = `f${Math.round(t * FPS)}`;
-  $('play').innerHTML = playing ? ICON_PAUSE : ICON_PLAY;
+  if (playing) startLoop();
+  const f = Math.round(t * FPS);
+  put('dur', scene.duration, (d) => { $('time').innerHTML = `${clock(t)} <span class="dur">/ ${clock(d)}</span>`; });
+  put('frame', f, () => {
+    // The frame's own time, so preview frames are the frames a render makes.
+    try { scene.seek(f / FPS); put('err', '', () => { $('err').style.display = 'none'; }); }
+    catch (e) { drawn.err = 'shown'; $('err').textContent = e.stack ?? String(e); $('err').style.display = 'block'; }
+    $('head').style.left = `${(t / scene.duration) * 100}%`;
+    $('time').firstChild.nodeValue = `${clock(f / FPS)} `;
+    $('frameno').textContent = `f${f}`;
+  });
+  put('playing', playing, (p) => { $('play').innerHTML = p ? ICON_PAUSE : ICON_PLAY; });
   const cur = segAt(t);
-  $('curseg').textContent = cur ? cur.label ?? cur.id : '';
-  $('curseg').style.display = cur ? '' : 'none';
-  for (const el of $('track').querySelectorAll('.seg')) {
-    const s = scene.segments[+el.dataset.i];
-    el.classList.toggle('cur', s === cur);
-    el.querySelector('i').style.width = `${clampPct((t - s.start) / (s.end - s.start))}%`;
+  put('seg', cur, () => {
+    $('curseg').textContent = cur ? cur.label ?? cur.id : '';
+    $('curseg').style.display = cur ? '' : 'none';
+    for (const el of $('track').querySelectorAll('.seg')) {
+      const s = scene.segments[+el.dataset.i];
+      el.classList.toggle('cur', s === cur);
+      // Segments before the current one are full, after it empty.
+      el.querySelector('i').style.width = s.end <= t ? '100%' : s.start > t ? '0%' : el.querySelector('i').style.width;
+    }
+  });
+  if (cur) {
+    const el = $('track').querySelector(`.seg[data-i="${scene.segments.indexOf(cur)}"] i`);
+    put('fill', `${cur.id}:${f}`, () => { if (el) el.style.width = `${clampPct((t - cur.start) / (cur.end - cur.start))}%`; });
   }
-  renderMarks();
-  const h = new URLSearchParams({ t: t.toFixed(3), speed });
-  if (loopId) h.set('seg', loopId);
-  try { history.replaceState(null, '', `#${h}`); } catch {}
+  if (notes.length || drag || pending) put('marks', `${f}|${hoverId}|${drawing}|${notes.length}`, renderMarks);
+  // Writing the URL every frame is costly; while playing, a few times a second.
+  const now = performance.now();
+  if (!playing || now - hashAt > 400) {
+    hashAt = now;
+    const h = new URLSearchParams({ t: t.toFixed(3), speed });
+    if (loopId) h.set('seg', loopId);
+    put('hash', `${h}`, (v) => { try { history.replaceState(null, '', `#${v}`); } catch {} });
+  }
 }
 const clampPct = (x) => Math.min(100, Math.max(0, x * 100));
 
@@ -246,18 +272,25 @@ function seekTo(x) {
   show();
 }
 
-let last = 0;
+// The playback loop runs only while playing, and wakes for the scene's next
+// frame rather than every display refresh.
+let last = null, ticking = false;
 function tick(now) {
-  if (playing && scene) {
-    const [a, b] = range();
-    t += ((now - last) / 1000) * speed;
-    if (t >= b) t = a + ((t - a) % (b - a || 1));
-    show();
-  }
+  if (!playing || !scene) { ticking = false; return; }
+  const [a, b] = range();
+  if (last != null) t += ((now - last) / 1000) * speed;
   last = now;
+  if (t >= b) t = a + ((t - a) % (b - a || 1));
+  show();
+  const wait = ((Math.round(t * FPS) + 0.5) / FPS - t) / speed * 1000;
+  if (wait > 8) setTimeout(() => requestAnimationFrame(tick), wait - 6);
+  else requestAnimationFrame(tick);
+}
+function startLoop() {
+  if (ticking) return;
+  ticking = true; last = null;
   requestAnimationFrame(tick);
 }
-requestAnimationFrame(tick);
 
 function renderSegments() {
   const track = $('track');
@@ -275,6 +308,8 @@ function renderSegments() {
   });
   $('loop').classList.toggle('on', !!loopId);
   renderPins();
+  // New segment blocks start empty.
+  invalidate();
 }
 
 function selectSegment(id) {
@@ -331,6 +366,8 @@ function setSource(f) {
 }
 async function mount(next) {
   const w = next.contentWindow;
+  // Scenes can opt into cheaper rendering that only suits live preview.
+  try { w.document.documentElement.dataset.scenemux = 'preview'; } catch {}
   try {
     await w.ready;
     if (typeof w.seek !== 'function' || !(w.DURATION > 0)) throw new Error('the scene must define window.seek(t) and window.DURATION');

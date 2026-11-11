@@ -12,6 +12,9 @@
     background: radial-gradient(1500px 1000px at 70% 20%, #2a3140, #161a22 55%, #0c0d11); }
   /* The camera moves #world; captions and other screen-space overlays sit outside it. */
   #world { position: absolute; inset: 0; transform-origin: 0 0; }
+  /* In the live player, the camera moves a composited layer instead of
+     repainting it. Renders skip this: a layer can keep a stale raster scale. */
+  html[data-scenemux=preview] #world { will-change: transform; }
   .card { position: absolute; border-radius: 16px; background: #1b1f29; box-shadow: 0 0 0 1px #ffffff1f, 0 30px 80px #000000a0; padding: 36px 44px; }
   #left { left: 140px; top: 240px; width: 760px; height: 440px; }
   #right { left: 1020px; top: 240px; width: 760px; height: 440px; }

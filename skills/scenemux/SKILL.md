@@ -59,6 +59,11 @@ The scene is a 1920×1080 page that defines:
   `#world`. Keep zoomed shots clear of the caption band. A cursor inside the
   world should scale by `1 / zoom` to stay a constant size.
 - **Bookend.** If the video may loop, make the first frame match the last.
+- **Cheap preview.** The player sets `data-scenemux="preview"` on the
+  scene's `<html>`. Use it for hints that only suit live playback, such as
+  `html[data-scenemux=preview] #world { will-change: transform; }`, which
+  moves the camera without repainting. Renders don't set it, so frames keep
+  full raster quality.
 - The template's `scene.html` has these helpers (clamp, ease, win, typed,
   W, the camera) ready to extend.
 
