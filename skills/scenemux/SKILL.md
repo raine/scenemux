@@ -88,7 +88,7 @@ The scene is a 1920×1080 page that defines:
 ## Annotations from the user
 
 The user marks frames in the player (A, drag a region or press Enter for the
-time only) and pastes one note, copied as they add it, or all of them. Each
+time only) and pastes one note, copied as they write it, or all their kept notes. Each
 note has the time and frame, the segment, the region, the scene's `inspect`
 lines, the element under the region, and a screenshot path in the temp
 directory. Read the screenshot, find the code from the element and camera

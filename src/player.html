@@ -137,7 +137,7 @@
 <div id="main">
   <div id="stage"><iframe id="frame"></iframe><div id="anno"></div><div id="hint">Drag over the frame to mark a region, or click a point · <button id="timeonly">↵ Just the time</button> · esc cancels</div>
     <div id="editor"><div class="meta" id="emeta"></div><textarea id="etext" placeholder="What should change here?"></textarea>
-      <div class="row"><button id="ecancel">Cancel</button><button id="eadd" title="Add without copying (⇧⌘↵)">Add</button><button class="primary" id="ecopy" title="Add the note and copy it for the agent">Add &amp; copy ⌘↵</button></div></div>
+      <div class="row"><button id="ecancel">Cancel</button><button id="eadd" title="Keep it in the Notes panel (⇧⌘↵)">Add to notes</button><button class="primary" id="ecopy" title="Copy the note for the agent without keeping it">Copy ⌘↵</button></div></div>
     <div id="err"></div></div>
   <aside id="notes"><header>Annotations <span class="n" id="ncount"></span><span class="spacer"></span><button id="nclose" title="Close (N)">✕</button></header>
     <div id="list"></div>
@@ -618,6 +618,7 @@ function elementAt({ x, y, w, h }) {
 let shotDir = null;
 if (!INLINE && location.protocol !== 'file:') fetch('/__info').then((r) => r.json()).then((i) => { shotDir = i.annotations; }).catch(() => {});
 const shotPath = (n) => shotDir && `${shotDir}/${n.id}-t${n.t.toFixed(2)}.png`;
+// Copied notes go straight to the clipboard; added ones stay in the Notes panel.
 function addNote({ copyIt = false } = {}) {
   const text = $('etext').value.trim();
   if (!text || !pending) return;
@@ -627,15 +628,14 @@ function addNote({ copyIt = false } = {}) {
   const n = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`, t: Number(t.toFixed(3)), frame: Math.round(t * FPS),
     seg: seg ? seg.label ?? seg.id : '', rect: pending.rect, text, info, status: 'rendering' };
   n.shot = shotPath(n) ?? undefined;
-  notes.push(n);
-  // Within the key or click that added it, while the page may still write
-  // to the clipboard.
-  if (copyIt) copy(noteCopy(n), 'Added and copied the note');
-  saveNotes();
   stopDrawing();
+  shoot(n);
+  // Within the key or click, while the page may still write to the clipboard.
+  if (copyIt) return copy(noteCopy(n), 'Copied the note');
+  notes.push(n);
+  saveNotes();
   if (!$('notes').classList.contains('show')) toggleNotes();
   renderNotes();
-  shoot(n);
 }
 async function shoot(n) {
   try {
@@ -646,6 +646,7 @@ async function shoot(n) {
   } catch (e) {
     Object.assign(n, { shot: undefined, status: 'error', error: location.protocol === 'file:' ? 'Screenshots need the preview server (scenemux serve).' : String(e.message ?? e).split('\n')[0] });
   }
+  if (!notes.includes(n)) return;
   saveNotes();
   renderNotes();
 }
@@ -696,7 +697,7 @@ $('notesbtn').onclick = toggleNotes;
 $('nclose').onclick = toggleNotes;
 
 function noteText(n, i) {
-  return [`### ${i + 1}. ${clock(n.t)}${n.seg ? `, ${n.seg}` : ''}`, '', n.text, '',
+  return [`### ${i >= 0 ? `${i + 1}. ` : ''}${clock(n.t)}${n.seg ? `, ${n.seg}` : ''}`, '', n.text, '',
     `- Time: t=${n.t} s (frame ${n.frame} at ${FPS} fps); ${location.protocol === 'file:' ? `player hash #t=${n.t}` : `${location.origin}${location.pathname}#t=${n.t}`}`,
     `- Region in the 1920×1080 frame: ${regionText(n.rect)}`,
     ...(n.info ?? []).map((l) => `- ${l}`),
