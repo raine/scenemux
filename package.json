@@ -5,7 +5,7 @@
   "type": "module",
   "bin": { "scenemux": "bin/scenemux.mjs" },
   "files": ["bin", "src", "template", "skills"],
-  "engines": { "node": ">=20.11" },
+  "engines": { "bun": ">=1.2" },
   "dependencies": {
     "playwright-core": "1.58",
     "sharp": "^0.35.5"

@@ -12,10 +12,10 @@ move a camera over it.
 
 ```sh
 git clone <this repo> ~/code/scenemux
-cd ~/code/scenemux && npm install && npm link
+cd ~/code/scenemux && bun install && bun link
 ```
 
-Needs Node 20.11+, Google Chrome, and ffmpeg for video. `build --subset`
+Needs Bun 1.2+, Google Chrome, and ffmpeg for video. `build --subset`
 uses `uvx` to run fonttools.
 
 ## Use
