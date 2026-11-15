@@ -16,11 +16,11 @@
     font: 12.5px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; color: var(--text); }
   .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
 
-  #stage { flex: 1; position: relative; overflow: hidden;
-    background: radial-gradient(1200px 700px at 50% 40%, #171a22, var(--bg)); }
+  /* The stage is darker than most scenes and the frame's edge is drawn in
+     screen pixels by fit(), so the video's edges stay visible at any scale. */
+  #stage { flex: 1; position: relative; overflow: hidden; background: #050608; }
   #stage iframe { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; border: 0;
-    transform-origin: 0 0; background: #000; border-radius: 8px; pointer-events: none;
-    box-shadow: 0 0 0 1px #ffffff14, 0 24px 70px #00000099; }
+    transform-origin: 0 0; background: #000; pointer-events: none; }
   #err { position: absolute; left: 16px; top: 16px; padding: 10px 14px; background: #3d1720f2; color: #ffd6dd;
     border: 1px solid #7a2a3a; border-radius: 8px; display: none; white-space: pre-wrap; max-width: 80%;
     font: 12px/1.5 ui-monospace, Menlo, monospace; }
@@ -206,6 +206,8 @@ function fit() {
   const s = $('stage');
   const k = Math.min((s.clientWidth - 48) / 1920, (s.clientHeight - 48) / 1080);
   frame.style.transform = $('anno').style.transform = `scale(${k}) translate(-50%, -50%)`;
+  // Shadows scale with the frame, so they're given in screen px divided by k.
+  frame.style.boxShadow = `0 0 0 ${1 / k}px #ffffff59, 0 0 0 ${4 / k}px #00000080, 0 ${16 / k}px ${60 / k}px #000000cc`;
 }
 addEventListener('resize', fit);
 fit();
