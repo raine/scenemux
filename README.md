@@ -63,8 +63,8 @@ a timeline, a camera with named shots, captions and typing.
   the Notes panel instead, where "Copy all for the agent" copies every kept
   note. Each is Markdown with its time, frame, segment, region,
   the element under it, the scene's `inspect` lines and a screenshot path.
-  The server renders that frame with the region outlined into
-  `$TMPDIR/scenemux/annotations/`, since the screenshots are working material
+  The server renders the region at 2x (or the frame with a point circled)
+  into `$TMPDIR/scenemux/annotations/`, since the screenshots are working material
   for one review. Notes are kept in the browser's local storage.
 
 ## Server

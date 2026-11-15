@@ -51,14 +51,14 @@ export function serve({ root, scene, port }) {
     }, 80);
   });
 
-  // { scene, t, rect, id }: that frame with the region outlined, written to
-  // ANNOTATIONS and served from /__annotations/.
+  // { scene, t, rect, id }: the region of that frame (or the frame with a
+  // point circled, or the plain frame), written to ANNOTATIONS and served from /__annotations/.
   async function annotate(body) {
     const { scene, t, rect, id } = JSON.parse(body);
     const file = resolve(root, scene);
     if (!inside(file) || !/^[\w-]+$/.test(id)) return [403, { error: 'forbidden' }];
     const name = `${id}-t${Number(t).toFixed(2)}.png`, out = join(ANNOTATIONS, name);
-    await shot(file, Number(t), out, rect);
+    await shot(file, Number(t), out, rect, { crop: true });
     return [200, { path: out, url: `/__annotations/${name}` }];
   }
 

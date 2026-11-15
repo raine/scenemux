@@ -449,8 +449,8 @@ $('track').onpointerup = () => { dragging = false; };
 
 // ---------- Annotations ----------
 // A note marks a region (or a point) of one frame, in the scene's 1920×1080
-// coordinates. The preview server renders a screenshot of that frame with the
-// region outlined; "Copy all" puts everything an agent needs on the clipboard.
+// coordinates. The preview server renders a screenshot of the region, or of
+// the frame with the point circled; "Copy all" puts everything an agent needs on the clipboard.
 const STORE = `annotations:${scenePath}`;
 // Notes saved when the server had another root are keyed by a shorter or
 // longer path to the same scene; they move to this key, with their
@@ -701,7 +701,7 @@ function noteText(n, i) {
     `- Time: t=${n.t} s (frame ${n.frame} at ${FPS} fps); ${location.protocol === 'file:' ? `player hash #t=${n.t}` : `${location.origin}${location.pathname}#t=${n.t}`}`,
     `- Region in the 1920×1080 frame: ${regionText(n.rect)}`,
     ...(n.info ?? []).map((l) => `- ${l}`),
-    `- Screenshot${n.rect ? ' with the region outlined' : ''}: ${n.shot ?? 'not available'}`].join('\n');
+    `- Screenshot${!n.rect ? '' : n.rect.w || n.rect.h ? ' of the region at 2x' : ' with the point circled'}: ${n.shot ?? 'not available'}`].join('\n');
 }
 const header = (what) => `${what} on ${scenePath}. Times are in scene seconds; regions are in its 1920×1080 frame.`;
 function allText() {

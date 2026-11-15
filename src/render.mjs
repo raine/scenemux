@@ -45,6 +45,7 @@ async function openPage(scene) {
 
 // Chrome sometimes never resolves close(); the frames are done by then.
 const closeBrowser = (b) => Promise.race([b.close(), new Promise((r) => setTimeout(r, 5000))]);
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const downscale = (buf) => sharp(buf).resize(SIZE.width, SIZE.height, { kernel: 'lanczos3' });
 
 export async function stills(scene, times) {
@@ -61,16 +62,23 @@ export async function stills(scene, times) {
 }
 
 // One frame with a region outlined, or a point circled when w and h are 0.
-// Without a region, the plain frame.
-export async function shot(scene, t, out, rect) {
+// Without a region, the plain frame. With crop, a region is cut out at the
+// capture's 2x scale instead of outlined, so small text stays legible.
+export async function shot(scene, t, out, rect, { crop = false } = {}) {
   const w = await openPage(scene);
   try {
     await w.seek(t);
+    mkdirSync(dirname(out), { recursive: true });
+    if (crop && rect && (rect.w || rect.h)) {
+      const x = clamp(Math.round(rect.x), 0, SIZE.width - 1), y = clamp(Math.round(rect.y), 0, SIZE.height - 1);
+      const width = clamp(Math.round(rect.w), 1, SIZE.width - x), height = clamp(Math.round(rect.h), 1, SIZE.height - y);
+      await sharp(await w.capture()).extract({ left: x * SCALE, top: y * SCALE, width: width * SCALE, height: height * SCALE }).toFile(out);
+      return out;
+    }
     const mark = !rect ? '' : rect.w || rect.h
       ? `<rect x="${rect.x}" y="${rect.y}" width="${rect.w}" height="${rect.h}" rx="6" fill="none" stroke="${MARK}" stroke-width="5"/>`
       : `<circle cx="${rect.x}" cy="${rect.y}" r="22" fill="none" stroke="${MARK}" stroke-width="5"/>`;
     const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE.width}" height="${SIZE.height}">${mark}</svg>`);
-    mkdirSync(dirname(out), { recursive: true });
     await downscale(await w.capture()).composite([{ input: svg }]).toFile(out);
   } finally {
     await closeBrowser(w.browser);
