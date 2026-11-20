@@ -213,6 +213,8 @@ $('full').onclick = toggleFull;
 const fullIcon = () => { $('full').innerHTML = document.fullscreenElement ? ICON.exit : ICON.full; };
 addEventListener('fullscreenchange', () => { fullIcon(); fit(); });
 fullIcon();
+// A sandboxed embed (a chat app's file preview, say) may not allow full screen; then there's no button for it.
+if (!document.fullscreenEnabled) $('full').style.display = 'none';
 
 // Scrubbing: the tooltip names the chapter and the time under the pointer.
 let dragging = false, wasPlaying = false;
