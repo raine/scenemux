@@ -21,6 +21,7 @@ Usage:
   scenemux build [scene.html]            One HTML file with the player and
       -o <file>     the scene inlined (out/<scene>.html)
       --subset      Subset fonts to the characters used (needs uvx)
+      --viewer      A watch-only player for sharing: no annotations
 
 The scene path defaults to scene.html. Output goes to out/ beside the scene.
 Set CHROME to a Chrome binary to use instead of the installed Chrome.`;
@@ -78,9 +79,9 @@ switch (cmd) {
   }
   case 'build': {
     const { values, positionals } = parseArgs({ args: rest, allowPositionals: true,
-      options: { o: { type: 'string' }, subset: { type: 'boolean' } } });
+      options: { o: { type: 'string' }, subset: { type: 'boolean' }, viewer: { type: 'boolean' } } });
     const { build } = await import('../src/build.mjs');
-    const { out, bytes } = build(sceneArg(positionals[0]), { out: values.o && resolve(values.o), subset: values.subset });
+    const { out, bytes } = build(sceneArg(positionals[0]), { out: values.o && resolve(values.o), subset: values.subset, viewer: values.viewer });
     console.log(`${out}: ${(bytes / 1e6).toFixed(1)} MB`);
     break;
   }

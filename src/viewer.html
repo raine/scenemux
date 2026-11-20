@@ -1,0 +1,282 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scenemux</title>
+<style>
+  :root { color-scheme: dark; --accent: #fff; --muted: #ffffffb3; }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden;
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; color: #fff; }
+  .mono { font-variant-numeric: tabular-nums; }
+
+  /* The scene fills the window above the controls at its aspect ratio; the rest is black. In full
+     screen it takes the whole screen and the controls float over it, hiding while it plays. */
+  #stage { position: absolute; inset: 0 0 var(--barh) 0; cursor: pointer; }
+  :root { --barh: 64px; } :root:fullscreen { --barh: 0px; }
+  #stage iframe { position: absolute; left: 50%; top: 50%; width: 1920px; height: 1080px; border: 0;
+    transform-origin: 0 0; background: #000; pointer-events: none; }
+  body.idle #stage { cursor: none; }
+
+  /* The play pill: before the first play, and at the end to replay. It sits low, clear of a
+     title card's middle. */
+  #big { position: absolute; left: 50%; bottom: 9%; transform: translate(-50%, 8px); height: 60px; padding: 0 26px 0 20px; border-radius: 30px;
+    display: flex; align-items: center; gap: 12px; background: #000000b3; box-shadow: 0 0 0 1px #ffffff40, 0 12px 40px #0009;
+    font-size: 19px; font-weight: 600; white-space: nowrap; backdrop-filter: blur(8px); pointer-events: none; opacity: 0; transition: opacity .2s, transform .2s; }
+  #big svg { width: 30px; height: 30px; fill: #fff; }
+  #big span { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+  body.start #big, body.ended #big { opacity: 1; transform: translate(-50%, 0); }
+
+  /* A brief play/pause flash in the middle when the frame is clicked. */
+  #flash { position: absolute; left: 50%; top: 50%; width: 72px; height: 72px; margin: -36px 0 0 -36px; border-radius: 50%;
+    display: grid; place-items: center; background: #0009; pointer-events: none; opacity: 0; }
+  #flash svg { width: 30px; height: 30px; fill: #fff; }
+  #flash.go { animation: flash .5s ease-out; }
+  @keyframes flash { from { opacity: 1; transform: scale(.85); } to { opacity: 0; transform: scale(1.25); } }
+
+  /* Controls under the frame; in full screen, over its foot, hidden while playing and the pointer is still. */
+  #bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 20px 6px; background: #0b0c10; transition: opacity .25s; }
+  :root:fullscreen #bar { padding-top: 40px; background: linear-gradient(#0000, #000000b3 70%); }
+  :root:fullscreen body.idle #bar { opacity: 0; pointer-events: none; }
+  :root:not(:fullscreen) body.idle #stage { cursor: pointer; }
+
+  #track { position: relative; height: 18px; cursor: pointer; display: flex; align-items: center; }
+  #rail { position: relative; width: 100%; height: 4px; transition: height .12s; }
+  #track:hover #rail, #track.drag #rail { height: 7px; }
+  .ch { position: absolute; top: 0; bottom: 0; background: #ffffff40; border-radius: 2px; overflow: hidden; }
+  .ch i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); }
+  .ch.hov { background: #ffffff66; }
+  #knob { position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--accent);
+    transform: scale(0); transition: transform .12s; pointer-events: none; box-shadow: 0 1px 4px #0008; }
+  #track:hover #knob, #track.drag #knob { transform: scale(1); }
+  #tip { position: absolute; bottom: 26px; transform: translateX(-50%); padding: 5px 9px; border-radius: 6px; white-space: nowrap;
+    background: #000000e0; font-size: 12.5px; display: none; pointer-events: none; text-align: center; }
+  #tip b { display: block; font-weight: 600; }
+  #tip span { color: var(--muted); }
+  #track:hover #tip { display: block; }
+
+  #controls { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
+  button { font: inherit; color: #fff; background: transparent; border: 0; border-radius: 6px; height: 36px; min-width: 36px;
+    padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; opacity: .9; }
+  button:hover { opacity: 1; background: #ffffff1a; }
+  button svg { width: 22px; height: 22px; fill: currentColor; }
+  #time { margin: 0 6px; font-size: 13.5px; }
+  #time .dur { color: var(--muted); }
+  #chap { color: var(--muted); font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #chap:not(:empty)::before { content: '·'; margin-right: 8px; }
+  .spacer { flex: 1; }
+  #speed { font-size: 13px; font-weight: 600; min-width: 46px; }
+
+  #err { position: absolute; left: 16px; top: 16px; padding: 10px 14px; background: #3d1720f2; color: #ffd6dd; border-radius: 8px;
+    display: none; white-space: pre-wrap; max-width: 80%; font: 12px/1.5 ui-monospace, Menlo, monospace; }
+</style>
+</head>
+<body class="start">
+<div id="stage"><iframe id="frame"></iframe>
+  <div id="big"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
+  <div id="flash"></div>
+  <div id="err"></div></div>
+<div id="bar">
+  <div id="track"><div id="rail"></div><div id="knob"></div><div id="tip"></div></div>
+  <div id="controls">
+    <button id="play" title="Play (space)"></button>
+    <span id="time" class="mono"></span><span id="chap"></span>
+    <span class="spacer"></span>
+    <button id="speed" title="Playback speed">1×</button>
+    <button id="full" title="Full screen (F)"></button>
+  </div>
+</div>
+<script>
+// Plays any scene that exposes window.seek(t) and window.DURATION, plus
+// optionally window.ready, window.FPS and window.SEGMENTS = [{ id, label,
+// start, end }], which show as chapters. For watching only: no annotations
+// and no frame stepping. `scenemux build --viewer` inlines the scene in
+// #scene-src; otherwise it loads ?scene=. A #t=<seconds> hash starts there.
+const params = new URLSearchParams(location.search);
+const INLINE = document.getElementById('scene-src');
+const SCENE = params.get('scene') ?? 'scene.html';
+const SPEEDS = [1, 1.5, 2, 0.5];
+const ICON = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
+  replay: '<svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/></svg>',
+  full: '<svg viewBox="0 0 24 24"><path d="M5 5h5v2H7v3H5zm9 0h5v5h-2V7h-3zM5 14h2v3h3v2H5zm12 0h2v5h-5v-2h3z"/></svg>',
+  exit: '<svg viewBox="0 0 24 24"><path d="M8 5h2v5H5V8h3zm6 0h2v3h3v2h-5zM5 14h5v5H8v-3H5zm9 0h5v2h-3v3h-2z"/></svg>',
+};
+const $ = (id) => document.getElementById(id);
+const frame = $('frame');
+let FPS = 60, t = Number(new URLSearchParams(location.hash.slice(1)).get('t') ?? 0), speed = 1, playing = false, scene = null;
+
+function fit() {
+  const s = $('stage'), k = Math.min(s.clientWidth / 1920, s.clientHeight / 1080);
+  frame.style.transform = `scale(${k}) translate(-50%, -50%)`;
+}
+addEventListener('resize', fit);
+fit();
+
+const clock = (s) => { s = Math.floor(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const chapterAt = (x) => scene?.segments.find((s) => x >= s.start && x < s.end) ?? (x >= scene?.duration ? scene.segments.at(-1) : null);
+const label = (s) => s ? s.label ?? s.id : '';
+
+// Only what changed is touched, and the scene redraws only on a new frame
+// number: it has FPS distinct frames a second, and each redraw rasters the
+// whole scaled scene.
+let drawn = {};
+const put = (key, value, apply) => { if (drawn[key] !== value) { drawn[key] = value; apply(value); } };
+function show() {
+  if (!scene) return;
+  const f = Math.round(t * FPS), ended = t >= scene.duration;
+  put('frame', f, () => {
+    try { scene.seek(f / FPS); } catch (e) { $('err').textContent = e.stack ?? String(e); $('err').style.display = 'block'; }
+    const p = t / scene.duration;
+    $('knob').style.left = `${p * 100}%`;
+    for (const c of chapters) c.fill.style.width = `${Math.min(100, Math.max(0, (t - c.s.start) / (c.s.end - c.s.start) * 100))}%`;
+  });
+  put('time', Math.floor(t), () => { $('time').innerHTML = `${clock(t)} <span class="dur">/ ${clock(scene.duration)}</span>`; });
+  put('chap', label(chapterAt(t)), (l) => { $('chap').textContent = l; });
+  put('state', `${playing}|${ended}`, () => {
+    $('play').innerHTML = playing ? ICON.pause : ended ? ICON.replay : ICON.play;
+    $('play').title = playing ? 'Pause (space)' : 'Play (space)';
+    document.body.classList.toggle('ended', ended && !playing);
+    $('big').innerHTML = `${ended ? ICON.replay : ICON.play}${ended ? 'Watch again' : 'Play'} <span>${clock(scene.duration)}</span>`;
+  });
+}
+
+// Playback wakes for the scene's next frame rather than every display refresh.
+let last = null, ticking = false;
+function tick(now) {
+  if (!playing || !scene) { ticking = false; return; }
+  if (last != null) t += ((now - last) / 1000) * speed;
+  last = now;
+  if (t >= scene.duration) { t = scene.duration; playing = false; ticking = false; wake(); show(); return; }
+  show();
+  const wait = ((Math.round(t * FPS) + 0.5) / FPS - t) / speed * 1000;
+  if (wait > 8) setTimeout(() => requestAnimationFrame(tick), wait - 6);
+  else requestAnimationFrame(tick);
+}
+function play(on = !playing) {
+  if (!scene) return;
+  if (on && t >= scene.duration) t = 0;
+  playing = on;
+  document.body.classList.remove('start');
+  if (playing && !ticking) { ticking = true; last = null; requestAnimationFrame(tick); }
+  wake();
+  show();
+}
+const seek = (x) => { t = Math.min(scene.duration, Math.max(0, x)); show(); };
+
+// Chapters on the progress bar, each filling as it plays.
+let chapters = [];
+function renderChapters() {
+  const segs = scene.segments.length ? scene.segments : [{ id: '', start: 0, end: scene.duration }];
+  const gap = segs.length > 1 ? 3 : 0;
+  $('rail').replaceChildren();
+  chapters = segs.map((s) => {
+    const d = document.createElement('div');
+    d.className = 'ch';
+    d.style.left = `calc(${(s.start / scene.duration) * 100}% + ${gap / 2}px)`;
+    d.style.width = `calc(${((s.end - s.start) / scene.duration) * 100}% - ${gap}px)`;
+    const fill = document.createElement('i');
+    d.appendChild(fill);
+    $('rail').appendChild(d);
+    return { s, el: d, fill };
+  });
+  drawn = {};
+}
+
+// Controls stay up while paused; while playing they fade after the pointer rests.
+let idleTimer = 0;
+function wake() {
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  if (playing) idleTimer = setTimeout(() => { if (!$('bar').matches(':hover')) document.body.classList.add('idle'); else wake(); }, 2500);
+}
+addEventListener('pointermove', wake);
+
+function flash(icon) {
+  const f = $('flash');
+  f.innerHTML = icon; f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
+}
+$('stage').onclick = () => {
+  if (!scene) return;
+  const starting = document.body.classList.contains('start') || document.body.classList.contains('ended');
+  play();
+  if (!starting) flash(playing ? ICON.play : ICON.pause);
+};
+$('stage').ondblclick = () => toggleFull();
+$('play').onclick = () => play();
+$('speed').onclick = () => { speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]; $('speed').textContent = `${speed}×`; last = null; };
+
+const toggleFull = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.());
+$('full').onclick = toggleFull;
+const fullIcon = () => { $('full').innerHTML = document.fullscreenElement ? ICON.exit : ICON.full; };
+addEventListener('fullscreenchange', () => { fullIcon(); fit(); });
+fullIcon();
+
+// Scrubbing: the tooltip names the chapter and the time under the pointer.
+let dragging = false, wasPlaying = false;
+const timeAt = (e) => { const r = $('rail').getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * scene.duration; };
+$('track').onpointerdown = (e) => {
+  if (!scene) return;
+  dragging = true; wasPlaying = playing; playing = false;
+  $('track').classList.add('drag'); $('track').setPointerCapture(e.pointerId);
+  document.body.classList.remove('start');
+  seek(timeAt(e));
+};
+$('track').onpointermove = (e) => {
+  if (!scene) return;
+  const x = timeAt(e), c = chapterAt(x), r = $('rail').getBoundingClientRect(), tip = $('tip');
+  tip.innerHTML = `${c?.label ? `<b>${label(c)}</b>` : ''}<span class="mono">${clock(x)}</span>`;
+  const half = tip.offsetWidth / 2, px = (x / scene.duration) * r.width;
+  tip.style.left = `${Math.min(r.width - half, Math.max(half, px))}px`;
+  for (const ch of chapters) ch.el.classList.toggle('hov', ch.s === c);
+  if (dragging) seek(x);
+};
+$('track').onpointerleave = () => { for (const ch of chapters) ch.el.classList.remove('hov'); };
+$('track').onpointerup = () => { if (!dragging) return; dragging = false; $('track').classList.remove('drag'); if (wasPlaying) play(true); };
+
+addEventListener('keydown', (e) => {
+  if (!scene || e.metaKey || e.ctrlKey || e.altKey) return;
+  const jump = (d) => { const segs = scene.segments, c = chapterAt(t), i = segs.indexOf(c);
+    if (!segs.length) return; const n = d < 0 && c && t - c.start > 1.5 ? i : i + d; seek(segs[Math.min(segs.length - 1, Math.max(0, n))].start); };
+  switch (e.key) {
+    case ' ': case 'k': case 'K': play(); break;
+    case 'ArrowLeft': seek(t - 5); break;
+    case 'ArrowRight': seek(t + 5); break;
+    case 'j': case 'J': seek(t - 10); break;
+    case 'l': case 'L': seek(t + 10); break;
+    case '[': case 'PageUp': jump(-1); break;
+    case ']': case 'PageDown': jump(1); break;
+    case 'Home': case '0': seek(0); break;
+    case 'f': case 'F': toggleFull(); break;
+    default: return;
+  }
+  wake();
+  e.preventDefault();
+});
+
+async function mount() {
+  const w = frame.contentWindow;
+  try {
+    await w.ready;
+    if (typeof w.seek !== 'function' || !(w.DURATION > 0)) throw new Error('the scene must define window.seek(t) and window.DURATION');
+    scene = { seek: w.seek, duration: w.DURATION, segments: w.SEGMENTS ?? [] };
+    FPS = w.FPS ?? 60;
+    if (w.document.title && document.title === 'scenemux') document.title = w.document.title;
+    renderChapters();
+    seek(t);
+    if (t > 0) document.body.classList.remove('start');
+  } catch (e) {
+    $('err').textContent = location.protocol === 'file:' && /cross-origin|SecurityError/.test(String(e))
+      ? 'The viewer can\'t load a scene from a file URL. Build a single file with: scenemux build --viewer <scene.html>'
+      : `scene failed to load: ${e.stack ?? e}`;
+    $('err').style.display = 'block';
+  }
+}
+frame.addEventListener('load', mount, { once: true });
+if (INLINE) frame.srcdoc = INLINE.textContent.replaceAll('</scenemux-script', '<' + '/script');
+else frame.src = SCENE;
+</script>
+</body>
+</html>

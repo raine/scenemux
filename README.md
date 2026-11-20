@@ -26,6 +26,7 @@ scenemux serve                 # player at http://localhost:4173/
 scenemux stills scene.html 2   # out/still-2.png
 scenemux video                 # out/scene.mp4
 scenemux build                 # out/scene.html, opens from disk
+scenemux build --viewer        # the same with a watch-only player, for sharing
 ```
 
 `scenemux --help` lists every flag.

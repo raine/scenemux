@@ -16,7 +16,7 @@ const FONTS = new Set(['ttf', 'otf', 'woff', 'woff2']);
 const ASSET = new RegExp(`(?<=["'\`(])((?:\\.{1,2}/)?[\\w@%.~-]+(?:/[\\w@%.~-]+)*\\.(?:${Object.keys(MIME).join('|')}))(?=["'\`)?#])`, 'g');
 const isLocal = (u) => !/^(?:[a-z]+:|\/\/|#)/i.test(u);
 
-export function build(scene, { out, subset = false } = {}) {
+export function build(scene, { out, subset = false, viewer = false } = {}) {
   const base = dirname(scene);
   const tmp = mkdtempSync(join(tmpdir(), 'scenemux-'));
   const fonts = [];
@@ -65,8 +65,9 @@ export function build(scene, { out, subset = false } = {}) {
   rmSync(tmp, { recursive: true, force: true });
 
   const marker = '<script>\n// Plays any scene';
-  let player = read(join(import.meta.dirname, 'player.html'));
-  if (!player.includes(marker)) throw new Error('player.html: missing the script marker');
+  // The viewer is the watch-only player: no annotations or frame stepping.
+  let player = read(join(import.meta.dirname, viewer ? 'viewer.html' : 'player.html'));
+  if (!player.includes(marker)) throw new Error(`${viewer ? 'viewer' : 'player'}.html: missing the script marker`);
   const title = html.match(/<title>([^<]*)<\/title>/i)?.[1];
   if (title) player = player.replace('<title>scenemux</title>', () => `<title>${title}</title>`);
   // The player reads it at load, so it goes before the player's script. Its
