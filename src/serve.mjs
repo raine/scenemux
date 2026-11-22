@@ -105,9 +105,19 @@ export function serve({ root, scene, port }) {
     res.writeHead(200, { 'content-type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
     createReadStream(path).pipe(res);
   });
-  server.listen(port, () => {
-    console.log(`scenemux: http://localhost:${port}/`);
+  // Without an explicit port, the first free one from 4173 up, so several
+  // scenes can be served at once. An explicit port that's taken is an error.
+  const auto = port == null;
+  let at = port ?? 4173;
+  server.on('error', (e) => {
+    if (auto && e.code === 'EADDRINUSE' && at < 4173 + 50) return server.listen(++at);
+    console.error(`scenemux: ${e.code === 'EADDRINUSE' ? `port ${at} is in use; pick another with --port` : e.message}`);
+    process.exit(1);
+  });
+  server.on('listening', () => {
+    console.log(`scenemux: http://localhost:${at}/`);
     console.log(`  root  ${root}`);
     console.log(`  scene ${relative(root, scene)}`);
   });
+  server.listen(at);
 }

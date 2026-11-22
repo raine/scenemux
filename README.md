@@ -22,7 +22,7 @@ uses `uvx` to run fonttools.
 
 ```sh
 scenemux init my-video && cd my-video
-scenemux serve                 # player at http://localhost:4173/
+scenemux serve                 # player at http://localhost:4173/ (or the next free port)
 scenemux stills scene.html 2   # out/still-2.png
 scenemux video                 # out/scene.mp4
 scenemux build                 # out/scene.html, opens from disk

@@ -10,7 +10,7 @@ scenemux plays it, renders it, and packs it into a single file.
 
 ```
 scenemux init [dir]                  scene.html, storyboard.md, .gitignore from the template
-scenemux serve [scene.html]          player at http://localhost:4173/ with live reload
+scenemux serve [scene.html]          player at http://localhost:4173/ (or the next free port) with live reload
 scenemux stills scene.html 1 4.5     out/still-<t>.png
 scenemux shot scene.html 4.5 out/x.png [x y w h]
 scenemux video [scene.html]          out/<name>.mp4 (--start 4 --frames 90 for a test clip)

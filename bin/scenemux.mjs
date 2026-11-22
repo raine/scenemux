@@ -9,7 +9,7 @@ const USAGE = `scenemux: HTML scenes rendered as video
 Usage:
   scenemux init [dir]                    Start a scene from the template
   scenemux serve [scene.html]            Preview with live reload and annotations
-      --port <n>    (4173)
+      --port <n>    (4173, or the next free port when it's taken)
       --root <dir>  Directory served (the git repository holding the scene,
                     or else the scene's directory)
   scenemux stills <scene.html> <t>...    Frames as out/still-<t>.png
@@ -42,14 +42,14 @@ function gitRoot(dir) {
 switch (cmd) {
   case 'serve': {
     const { values, positionals } = parseArgs({ args: rest, allowPositionals: true,
-      options: { port: { type: 'string', default: '4173' }, root: { type: 'string' } } });
+      options: { port: { type: 'string' }, root: { type: 'string' } } });
     // The real path, so a scene reached through a symlinked directory is
     // served from the repository it lives in.
     const scene = realpathSync(sceneArg(positionals[0]));
     const root = realpathSync(values.root ?? gitRoot(dirname(scene)) ?? dirname(scene));
     if (relative(root, scene).startsWith('..')) fail(`the scene is outside the root ${root}`);
     const { serve } = await import('../src/serve.mjs');
-    serve({ root, scene, port: Number(values.port) });
+    serve({ root, scene, port: values.port ? Number(values.port) : undefined });
     break;
   }
   case 'stills': {
