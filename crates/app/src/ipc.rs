@@ -226,11 +226,40 @@ pub fn activate_running(request: &Request) -> Result<()> {
     exchange(wait_for_app(&socket, None)?, request)
 }
 
-/// Starts the app detached from the caller: its own process group, so a
-/// terminal's Ctrl-C or an agent's tool timeout doesn't kill it, no stdin or
-/// stdout, so a caller reading the CLI's output doesn't wait for it, and
-/// stderr to `scenemux.log` in the data directory. `SCENEMUX_DATA_DIR`
-/// passes through the environment.
+/// Environment the app reads, forwarded when LaunchServices starts it, since
+/// `open` doesn't pass on the caller's environment.
+const FORWARDED_ENV: &[&str] = &[
+    "HOME",
+    DATA_DIR_VAR,
+    "SCENEMUX_AGENT",
+    "SCENEMUX_CLAUDE",
+    "SCENEMUX_PI",
+    "SCENEMUX_DEBUG",
+    "SCENEMUX_FLOAT",
+    "SCENEMUX_PACING",
+];
+
+/// The `.app` bundle holding `exe`, if it is a bundle's main executable.
+fn bundle_of(exe: &Path) -> Option<&Path> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let app = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && app.extension()? == "app")
+        .then_some(app)
+}
+
+/// Starts the app detached from the caller, with no stdin or stdout, so a
+/// caller reading the CLI's output doesn't wait for it, and stderr to
+/// `scenemux.log` in the data directory.
+///
+/// From inside `Scenemux.app` the bundle is launched through LaunchServices
+/// (`open -n`, leaving the lock to decide which instance runs). Only then is
+/// it a regular app to macOS: it gets a Dock icon, may come to the front, and
+/// its windows draw. The returned child is `open`, which exits once the launch
+/// is submitted. Otherwise this binary is spawned in its own process group,
+/// so a terminal's Ctrl-C or an agent's tool timeout doesn't kill it.
 fn launch(dir: &Path, args: &[&str]) -> Result<Child> {
     let log_path = dir.join(LOG);
     rotate(&log_path);
@@ -239,18 +268,40 @@ fn launch(dir: &Path, args: &[&str]) -> Result<Child> {
         .append(true)
         .open(&log_path)
         .with_context(|| format!("opening {}", log_path.display()))?;
-    // Through a symlink such as ~/.local/bin/scenemux, the app would run
-    // under the link's path and macOS wouldn't take it for the bundle the
-    // binary is in (its name, icon and identifier).
+    // Through a symlink such as ~/.local/bin/scenemux, the path wouldn't
+    // lead to the bundle the binary is in.
     let exe = std::env::current_exe()
         .and_then(|e| e.canonicalize())
         .context("finding the scenemux executable")?;
-    let mut command = Command::new(&exe);
-    command.args(args);
-    if let Some(home) = std::env::home_dir() {
-        command.current_dir(home);
-    }
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut command = match bundle_of(&exe) {
+        Some(app) => {
+            let mut command = Command::new("/usr/bin/open");
+            command
+                .arg("-n")
+                .arg("-a")
+                .arg(app)
+                .arg("--stderr")
+                .arg(&log_path);
+            for name in FORWARDED_ENV {
+                if let Some(value) = std::env::var_os(name) {
+                    let mut env = std::ffi::OsString::from(format!("{name}="));
+                    env.push(value);
+                    command.arg("--env").arg(env);
+                }
+            }
+            command.arg("--args").args(args);
+            command
+        }
+        None => {
+            let mut command = Command::new(&exe);
+            command.args(args);
+            if let Some(home) = std::env::home_dir() {
+                command.current_dir(home);
+            }
+            std::os::unix::process::CommandExt::process_group(&mut command, 0);
+            command
+        }
+    };
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -344,6 +395,15 @@ mod tests {
     use super::*;
 
     type Received = async_channel::Receiver<Incoming>;
+
+    #[test]
+    fn finds_the_bundle_only_for_its_main_executable() {
+        let exe = Path::new("/Applications/Scenemux.app/Contents/MacOS/scenemux");
+        assert_eq!(bundle_of(exe), Some(Path::new("/Applications/Scenemux.app")));
+        assert_eq!(bundle_of(Path::new("/x/target/release/scenemux")), None);
+        assert_eq!(bundle_of(Path::new("/x/Contents/MacOS/scenemux")), None);
+        assert_eq!(bundle_of(Path::new("/x/A.app/Contents/Resources/scenemux")), None);
+    }
 
     fn serve(reply_timeout: Duration) -> (tempfile::TempDir, PathBuf, Received) {
         let dir = tempfile::tempdir().unwrap();
