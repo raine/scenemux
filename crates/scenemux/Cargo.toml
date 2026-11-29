@@ -1,0 +1,16 @@
+[package]
+name = "scenemux"
+description = "HTML scenes rendered as video"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "scenemux"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+engine.workspace = true

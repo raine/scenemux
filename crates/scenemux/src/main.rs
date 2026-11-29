@@ -1,0 +1,419 @@
+//! The `scenemux` command line. Commands parse their arguments here and
+//! call into the engine.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Result, bail};
+use clap::{Args, Parser, Subcommand};
+use engine::exec::{CancelToken, Cancelled};
+use engine::imaging::Rect;
+use engine::stills::RenderOptions;
+use engine::video::VideoOptions;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "scenemux",
+    version,
+    about = "scenemux: HTML scenes rendered as video",
+    after_help = "The scene path defaults to scene.html. Output goes to out/ beside the scene.\n\
+                  Rendering uses WebKit and needs a macOS login session (the screen may be locked)."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Start a scene from the template
+    Init {
+        /// Directory to put scene.html, storyboard.md and .gitignore in
+        dir: Option<PathBuf>,
+    },
+    /// Frames as out/still-<t>.png
+    Stills {
+        scene: PathBuf,
+        /// Times in seconds
+        #[arg(required = true, allow_negative_numbers = true)]
+        times: Vec<f64>,
+        #[command(flatten)]
+        serve: ServeArgs,
+    },
+    /// One frame with a region outlined (or a point circled when w and h are left out)
+    Shot {
+        scene: PathBuf,
+        #[arg(allow_negative_numbers = true)]
+        t: f64,
+        out: PathBuf,
+        /// x y, or x y w h, in frame pixels
+        #[arg(num_args = 0.., allow_negative_numbers = true, value_names = ["X", "Y", "W", "H"])]
+        region: Vec<f64>,
+        #[command(flatten)]
+        serve: ServeArgs,
+    },
+    /// Render out/<name>.mp4
+    Video {
+        scene: Option<PathBuf>,
+        /// Output name (the scene's file name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Frames per second (the scene's FPS, else 60)
+        #[arg(long)]
+        fps: Option<f64>,
+        /// x264 quality (14)
+        #[arg(long)]
+        crf: Option<f64>,
+        /// Output width in pixels (1920)
+        #[arg(long)]
+        width: Option<u32>,
+        /// Pages rendering at once (4)
+        #[arg(long)]
+        workers: Option<usize>,
+        /// First frame's time in seconds (0)
+        #[arg(long)]
+        start: Option<f64>,
+        /// Number of frames (up to the scene's end)
+        #[arg(long)]
+        frames: Option<usize>,
+        /// ffmpeg filter chain instead of the default downscale and dither
+        #[arg(long)]
+        vf: Option<String>,
+        #[command(flatten)]
+        serve: ServeArgs,
+    },
+    /// One HTML file with a watch-only player and the scene inlined (out/<scene>.html)
+    Build(BuildArgs),
+    /// Not in this binary yet: use `bun bin/scenemux.mjs serve`
+    #[command(hide = true)]
+    Serve {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<String>,
+    },
+}
+
+#[derive(Args, Debug)]
+struct ServeArgs {
+    /// Directory served to the renderer (the git repository holding the
+    /// scene, or else the scene's directory)
+    #[arg(long)]
+    root: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct BuildArgs {
+    scene: Option<PathBuf>,
+    /// Output file
+    #[arg(short = 'o')]
+    out: Option<PathBuf>,
+    /// Subset fonts to the characters used (needs uvx)
+    #[arg(long)]
+    subset: bool,
+    /// Accepted for compatibility: the build always has the watch-only player
+    #[arg(long)]
+    viewer: bool,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let cancel = CancelToken::new();
+    {
+        let cancel = cancel.clone();
+        // The first Ctrl-C cancels and cleans up; a second one exits at once.
+        let _ = ctrlc::set_handler(move || {
+            if cancel.is_cancelled() {
+                std::process::exit(130);
+            }
+            cancel.cancel();
+        });
+    }
+    match run(cli.command, &cancel) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.downcast_ref::<Cancelled>().is_some() => {
+            eprintln!("scenemux: cancelled");
+            ExitCode::from(130)
+        }
+        Err(e) => {
+            eprintln!("scenemux: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn render_options(serve: ServeArgs) -> RenderOptions {
+    RenderOptions {
+        root: serve.root,
+        ..Default::default()
+    }
+}
+
+fn region(v: &[f64]) -> Result<Option<Rect>> {
+    Ok(match *v {
+        [] => None,
+        [x, y] => Some(Rect {
+            x,
+            y,
+            w: 0.0,
+            h: 0.0,
+        }),
+        [x, y, w, h] => Some(Rect { x, y, w, h }),
+        _ => bail!("a region is x y (a point) or x y w h"),
+    })
+}
+
+fn backend() -> Result<engine::webkit::WebKit> {
+    engine::webkit::WebKit::new()
+}
+
+fn run(cmd: Cmd, cancel: &CancelToken) -> Result<()> {
+    use engine::scene::scene_arg;
+    match cmd {
+        Cmd::Init { dir } => {
+            let dir = engine::scene::absolute(&dir.unwrap_or_else(|| PathBuf::from(".")))?;
+            for f in engine::init::init(&dir)? {
+                println!("{}", f.display());
+            }
+        }
+        Cmd::Stills {
+            scene,
+            times,
+            serve,
+        } => {
+            let scene = scene_arg(Some(&scene))?;
+            let files = engine::stills::stills(
+                &backend()?,
+                &scene,
+                &times,
+                &render_options(serve),
+                cancel,
+            )?;
+            for f in files {
+                println!("{}", f.display());
+            }
+        }
+        Cmd::Shot {
+            scene,
+            t,
+            out,
+            region: r,
+            serve,
+        } => {
+            let rect = region(&r)?;
+            let scene = scene_arg(Some(&scene))?;
+            let out = engine::scene::absolute(&out)?;
+            let opts = render_options(serve);
+            let shot = engine::stills::Shot {
+                t,
+                out,
+                rect,
+                crop: false,
+            };
+            let f = engine::stills::shot(&backend()?, &scene, &shot, &opts, cancel)?;
+            println!("{}", f.display());
+        }
+        Cmd::Video {
+            scene,
+            name,
+            fps,
+            crf,
+            width,
+            workers,
+            start,
+            frames,
+            vf,
+            serve,
+        } => {
+            let scene = scene_arg(scene.as_deref())?;
+            let opts = VideoOptions {
+                name,
+                fps,
+                crf,
+                width,
+                workers,
+                start,
+                frames,
+                vf,
+                render: render_options(serve),
+            };
+            let out = engine::video::video(&backend()?, &scene, &opts, cancel, &|done, total| {
+                if done % 120 == 0 {
+                    println!("{done}/{total}");
+                }
+            })?;
+            println!("{}", out.display());
+        }
+        Cmd::Build(b) => {
+            let scene = scene_arg(b.scene.as_deref())?;
+            let out = b.out.map(|o| engine::scene::absolute(&o)).transpose()?;
+            let _ = b.viewer;
+            let built = engine::build::build(
+                &scene,
+                &engine::build::BuildOptions {
+                    out,
+                    subset: b.subset,
+                },
+            )?;
+            println!(
+                "{}: {:.1} MB",
+                built.out.display(),
+                built.bytes as f64 / 1e6
+            );
+        }
+        Cmd::Serve { .. } => {
+            bail!(
+                "serve isn't in this binary yet; run `bun bin/scenemux.mjs serve` from the scenemux checkout"
+            )
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn parse(args: &[&str]) -> Cmd {
+        Cli::try_parse_from(std::iter::once("scenemux").chain(args.iter().copied()))
+            .unwrap()
+            .command
+    }
+
+    #[test]
+    fn cli_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn video_flags_match_bun() {
+        let Cmd::Video {
+            scene,
+            name,
+            fps,
+            crf,
+            width,
+            workers,
+            start,
+            frames,
+            vf,
+            serve,
+        } = parse(&[
+            "video",
+            "s.html",
+            "--name",
+            "n",
+            "--fps",
+            "30",
+            "--crf",
+            "18",
+            "--width",
+            "1280",
+            "--workers",
+            "2",
+            "--start",
+            "4",
+            "--frames",
+            "90",
+            "--vf",
+            "format=yuv420p",
+            "--root",
+            "/r",
+        ])
+        else {
+            panic!()
+        };
+        assert_eq!(scene, Some(PathBuf::from("s.html")));
+        assert_eq!(
+            (name.as_deref(), fps, crf, width, workers),
+            (Some("n"), Some(30.0), Some(18.0), Some(1280), Some(2))
+        );
+        assert_eq!(
+            (start, frames, vf.as_deref()),
+            (Some(4.0), Some(90), Some("format=yuv420p"))
+        );
+        assert_eq!(serve.root, Some(PathBuf::from("/r")));
+        let Cmd::Video { scene, workers, .. } = parse(&["video"]) else {
+            panic!()
+        };
+        assert_eq!((scene, workers), (None, None));
+    }
+
+    #[test]
+    fn stills_and_shot() {
+        let Cmd::Stills { scene, times, .. } = parse(&["stills", "s.html", "1", "4.5", "-0.5"])
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (scene, times),
+            (PathBuf::from("s.html"), vec![1.0, 4.5, -0.5])
+        );
+        assert!(Cli::try_parse_from(["scenemux", "stills", "s.html"]).is_err());
+        let Cmd::Shot {
+            t, out, region: r, ..
+        } = parse(&["shot", "s.html", "4.5", "x.png", "10", "20", "300", "200"])
+        else {
+            panic!()
+        };
+        assert_eq!((t, out), (4.5, PathBuf::from("x.png")));
+        assert_eq!(
+            region(&r).unwrap(),
+            Some(Rect {
+                x: 10.0,
+                y: 20.0,
+                w: 300.0,
+                h: 200.0
+            })
+        );
+        let Cmd::Shot { region: r, .. } = parse(&["shot", "s.html", "1", "x.png", "5", "6"]) else {
+            panic!()
+        };
+        assert_eq!(
+            region(&r).unwrap(),
+            Some(Rect {
+                x: 5.0,
+                y: 6.0,
+                w: 0.0,
+                h: 0.0
+            })
+        );
+        let Cmd::Shot { region: r, .. } = parse(&["shot", "s.html", "1", "x.png"]) else {
+            panic!()
+        };
+        assert_eq!(region(&r).unwrap(), None);
+        assert!(region(&[1.0, 2.0, 3.0]).is_err());
+    }
+
+    #[test]
+    fn build_flags() {
+        let Cmd::Build(b) = parse(&["build", "s.html", "-o", "x.html", "--subset", "--viewer"])
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (b.scene, b.out, b.subset, b.viewer),
+            (
+                Some(PathBuf::from("s.html")),
+                Some(PathBuf::from("x.html")),
+                true,
+                true
+            )
+        );
+        let Cmd::Build(b) = parse(&["build"]) else {
+            panic!()
+        };
+        assert!(!b.viewer && !b.subset && b.scene.is_none());
+    }
+
+    #[test]
+    fn init_and_serve() {
+        let Cmd::Init { dir } = parse(&["init", "my-video"]) else {
+            panic!()
+        };
+        assert_eq!(dir, Some(PathBuf::from("my-video")));
+        assert!(matches!(
+            parse(&["serve", "--port", "1"]),
+            Cmd::Serve { .. }
+        ));
+    }
+}
