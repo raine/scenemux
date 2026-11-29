@@ -112,7 +112,10 @@ function seek(t) {
   $('result').style.opacity = r;
   $('result').style.transform = `translateY(${(1 - r) * 16}px)`;
 
-  // Layout first, then the camera, which measures it.
+  // Layout first, then the camera, which measures it. Shots measure the
+  // untransformed world: under the previous frame's transform, rounding
+  // would make this frame depend on which frame was drawn before it.
+  world.style.transform = 'none';
   const cam = cameraAt(t);
   window.__cam = cam;
   world.style.transform = `translate(${960 - cam.cx * cam.s}px, ${540 - cam.cy * cam.s}px) scale(${cam.s})`;

@@ -53,9 +53,14 @@ The scene is a 1920×1080 page that defines:
   so sibling directories resolve. Real markup beats redrawn imitations.
 - **A camera over a world.** Put the UI in `#world` and move it with one
   transform. Name shots as functions returning world rects measured live
-  (`getBoundingClientRect` divided by the current scale), and list moves as
+  with `getBoundingClientRect`, and list moves as
   `[start, duration, shot, drift]`. Ease zoom in log space. Lay the content
   out before computing the camera, since shots measure it.
+- **Measure untransformed.** Reset the camera transform
+  (`world.style.transform = 'none'`) before measuring shots, or measure once
+  at `ready`. A rect read under the previous frame's transform carries its
+  rounding into this frame, so `seek(t)` would depend on the frame drawn
+  before it and renders would differ from run to run.
 - **Screen-space overlays** (captions, key badges, cursor) sit outside
   `#world`. Keep zoomed shots clear of the caption band. A cursor inside the
   world should scale by `1 / zoom` to stay a constant size.
