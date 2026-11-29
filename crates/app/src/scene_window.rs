@@ -1557,14 +1557,6 @@ impl SceneWindow {
                     .child(s)
             }))
             .child(div().flex_1())
-            .children(self.flash.clone().map(|f| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(rgb(ACCENT))
-                    .child(f)
-            }))
             .child(
                 icon_button(
                     "annotate",
@@ -1681,13 +1673,24 @@ impl SceneWindow {
                         self.notes.len().to_string()
                     }))
                     .child(div().flex_1())
+                    // Every flash comes from the column. In the bar it would
+                    // wrap the transport onto a second line and resize the
+                    // scene.
+                    .children(self.flash.clone().map(|f| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(ACCENT))
+                            .child(f)
+                    }))
                     .child(text_button("closecol", "✕", false).on_click(cx.listener(
                         |this, _: &ClickEvent, w, cx| this.toggle_notes(&ToggleNotes, w, cx),
                     ))),
             );
 
         if let Mode::Editing { region } = &self.mode {
-            let t = self.t;
+            let t = round3(self.t);
             let mut meta = format!("{} · frame {}", clock(t), (t * self.fps()).round() as i64);
             if let Some(s) = self.segment_at(t) {
                 meta = format!("{meta} · {}", s.name());
