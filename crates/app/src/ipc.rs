@@ -239,7 +239,12 @@ fn launch(dir: &Path, args: &[&str]) -> Result<Child> {
         .append(true)
         .open(&log_path)
         .with_context(|| format!("opening {}", log_path.display()))?;
-    let exe = std::env::current_exe().context("finding the scenemux executable")?;
+    // Through a symlink such as ~/.local/bin/scenemux, the app would run
+    // under the link's path and macOS wouldn't take it for the bundle the
+    // binary is in (its name, icon and identifier).
+    let exe = std::env::current_exe()
+        .and_then(|e| e.canonicalize())
+        .context("finding the scenemux executable")?;
     let mut command = Command::new(&exe);
     command.args(args);
     if let Some(home) = std::env::home_dir() {

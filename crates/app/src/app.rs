@@ -28,12 +28,41 @@ impl Global for Windows {}
 /// Runs the app, unless one is running already, in which case it is asked
 /// to come forward.
 pub fn run_app() -> ExitCode {
+    complete_path();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("scenemux: {e:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Whether macOS started this process to open the app (Finder, the Dock,
+/// `open -a`): the executable is inside an app bundle and launchd is its
+/// parent. `scenemux` run with no command from a shell or an agent has a
+/// different parent and opens the scene through `scenemux open` instead.
+pub fn launched_as_app() -> bool {
+    std::os::unix::process::parent_id() == 1
+        && std::env::current_exe()
+            .is_ok_and(|exe| exe.parent().is_some_and(|d| d.ends_with("Contents/MacOS")))
+}
+
+/// An app started by macOS gets a bare PATH, which the agents and the
+/// commands they run (`scenemux`, ffmpeg, node) inherit. Appends the usual
+/// install directories and this executable's own directory to it.
+fn complete_path() {
+    let mut extra = crate::chat::exe::install_dirs(std::env::home_dir().as_deref());
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    {
+        extra.push(dir);
+    }
+    if let Some(path) = crate::chat::exe::extend_path(std::env::var_os("PATH"), &extra) {
+        // SAFETY: called first thing in the app process, before any other
+        // thread exists to read the environment.
+        unsafe { std::env::set_var("PATH", path) };
     }
 }
 
@@ -83,6 +112,11 @@ fn run() -> Result<()> {
         })
         .detach();
         cx.activate(true);
+        // Nothing asks for a scene when macOS opens the app, so ask the user,
+        // as `scenemux open` without a scene does.
+        if launched_as_app() {
+            prompt_for_scene(cx);
+        }
     });
     Ok(())
 }

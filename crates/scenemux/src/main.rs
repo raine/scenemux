@@ -184,6 +184,8 @@ fn main() -> ExitCode {
     let command = match cli.command {
         Some(Cmd::Serve { .. }) => return serve_removed(),
         Some(Cmd::App) => return app::run_app(),
+        // Finder or the Dock opening the bundle: be the app.
+        None if app::launched_as_app() => return app::run_app(),
         None => Cmd::Open {
             scene: None,
             fork: false,

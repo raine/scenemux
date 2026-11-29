@@ -43,13 +43,7 @@ pub fn find(backend: Backend, var: impl Fn(&str) -> Option<OsString>) -> Result<
     let mut dirs: Vec<PathBuf> = var("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
-    if let Some(home) = &home {
-        dirs.extend(
-            [".local/bin", ".claude/local", ".bun/bin", ".npm-global/bin", ".volta/bin"]
-                .map(|d| home.join(d)),
-        );
-    }
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    dirs.extend(install_dirs(home.as_deref()));
     dirs.iter()
         .map(|d| d.join(name))
         .find(|p| is_executable(p))
@@ -61,6 +55,39 @@ pub fn find(backend: Backend, var: impl Fn(&str) -> Option<OsString>) -> Result<
                 override_var(backend)
             )
         })
+}
+
+/// Where the usual installers (Homebrew, Claude Code's and pi's own, npm,
+/// Bun, Volta) put executables, which a bare PATH leaves out.
+pub fn install_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = vec![];
+    if let Some(home) = home {
+        dirs.extend(
+            [".local/bin", ".claude/local", ".bun/bin", ".npm-global/bin", ".volta/bin"]
+                .map(|d| home.join(d)),
+        );
+    }
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    dirs
+}
+
+/// `path` with `extra` directories it lacks appended, so what the user's
+/// PATH names keeps precedence.
+pub fn extend_path(path: Option<OsString>, extra: &[PathBuf]) -> Option<OsString> {
+    let mut dirs: Vec<PathBuf> = path
+        .as_ref()
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    let before = dirs.len();
+    for d in extra {
+        if !dirs.contains(d) {
+            dirs.push(d.clone());
+        }
+    }
+    if dirs.len() == before {
+        return None;
+    }
+    std::env::join_paths(dirs).ok()
 }
 
 fn is_executable(p: &Path) -> bool {
@@ -77,6 +104,17 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn extends_path_after_its_own_dirs() {
+        let extra = [PathBuf::from("/a"), PathBuf::from("/usr/bin")];
+        assert_eq!(
+            extend_path(Some("/usr/bin:/bin".into()), &extra),
+            Some("/usr/bin:/bin:/a".into())
+        );
+        assert_eq!(extend_path(Some("/a:/usr/bin".into()), &extra), None);
+        assert_eq!(extend_path(None, &extra), Some("/a:/usr/bin".into()));
     }
 
     #[test]

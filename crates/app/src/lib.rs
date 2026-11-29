@@ -19,4 +19,4 @@ mod text_input;
 pub mod watch;
 mod webview;
 
-pub use app::{open, run_app};
+pub use app::{launched_as_app, open, run_app};
