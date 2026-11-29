@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::chat::record::ChatRecord;
 use crate::notes::Annotation;
 
 /// Overrides [`data_dir`], so a development build can keep its own state
@@ -51,6 +52,9 @@ pub struct ProjectState {
     pub column: bool,
     /// Kept annotations.
     pub notes: Vec<Annotation>,
+    /// The scene's agent chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<ChatRecord>,
 }
 
 impl Default for ProjectState {
@@ -62,6 +66,7 @@ impl Default for ProjectState {
             window: None,
             column: true,
             notes: vec![],
+            chat: None,
         }
     }
 }
@@ -192,6 +197,7 @@ mod tests {
             window: Some([1200.0, 800.0]),
             column: false,
             notes: vec![],
+            chat: None,
         };
         assert!(p.set(a, s.clone()));
         assert!(!p.set(a, s.clone()), "unchanged");

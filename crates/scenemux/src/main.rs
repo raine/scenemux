@@ -31,6 +31,14 @@ enum Cmd {
     Open {
         /// The scene (scene.html in the current directory)
         scene: Option<PathBuf>,
+        /// Replace the scene's chat with a fork of the Claude Code or pi
+        /// session this runs in. Without it, such a session seeds only a
+        /// scene that has no chat yet.
+        #[arg(long)]
+        fork: bool,
+        /// Replace the scene's chat with a new one
+        #[arg(long, conflicts_with = "fork")]
+        new_chat: bool,
     },
     /// Run the app in this process (what `open` launches)
     #[command(hide = true)]
@@ -176,12 +184,30 @@ fn serve(args: &[String]) -> ExitCode {
 /// Hands a scene to the app (launching it if needed). Without a scene, the
 /// current directory's scene.html when there is one; otherwise the app comes
 /// forward and asks for a scene if no window is open.
-fn open(scene: Option<PathBuf>) -> Result<()> {
+fn open(scene: Option<PathBuf>, fork: bool, new_chat: bool) -> Result<()> {
     let scene = match scene {
         Some(s) => Some(engine::scene::scene_arg(Some(&s))?),
         None => engine::scene::scene_arg(None).ok(),
     };
-    app::open(scene)
+    if (fork || new_chat) && scene.is_none() {
+        anyhow::bail!("--fork and --new-chat need a scene");
+    }
+    let source = app::chat::record::ForkSource::from_env(
+        |k| std::env::var(k).ok(),
+        std::env::home_dir().as_deref(),
+    );
+    if fork && source.is_none() {
+        anyhow::bail!(
+            "--fork continues the Claude Code or pi session this runs in, and this isn't run \
+             from one (or its transcript wasn't found)"
+        );
+    }
+    let chat = app::ipc::ChatOpen {
+        fork: source.filter(|_| !new_chat),
+        replace: fork,
+        new_chat,
+    };
+    app::open(scene, chat)
 }
 
 fn main() -> ExitCode {
@@ -189,7 +215,11 @@ fn main() -> ExitCode {
     let command = match cli.command {
         Some(Cmd::Serve { rest }) => return serve(&rest),
         Some(Cmd::App) => return app::run_app(),
-        None => Cmd::Open { scene: None },
+        None => Cmd::Open {
+            scene: None,
+            fork: false,
+            new_chat: false,
+        },
         Some(c) => c,
     };
     let cancel = CancelToken::new();
@@ -244,7 +274,11 @@ fn backend() -> Result<engine::webkit::WebKit> {
 fn run(cmd: Cmd, cancel: &CancelToken) -> Result<()> {
     use engine::scene::scene_arg;
     match cmd {
-        Cmd::Open { scene } => open(scene)?,
+        Cmd::Open {
+            scene,
+            fork,
+            new_chat,
+        } => open(scene, fork, new_chat)?,
         Cmd::Init { dir } => {
             let dir = engine::scene::absolute(&dir.unwrap_or_else(|| PathBuf::from(".")))?;
             for f in engine::init::init(&dir)? {
@@ -490,11 +524,18 @@ mod tests {
 
     #[test]
     fn open_and_no_command() {
-        let Cmd::Open { scene } = parse(&["open", "a/s.html"]) else {
+        let Cmd::Open { scene, fork, .. } = parse(&["open", "a/s.html"]) else {
             panic!()
         };
         assert_eq!(scene, Some(PathBuf::from("a/s.html")));
-        assert!(matches!(parse(&["open"]), Cmd::Open { scene: None }));
+        assert!(!fork);
+        assert!(matches!(parse(&["open"]), Cmd::Open { scene: None, .. }));
+        assert!(matches!(
+            parse(&["open", "--fork"]),
+            Cmd::Open { fork: true, new_chat: false, .. }
+        ));
+        assert!(matches!(parse(&["open", "--new-chat"]), Cmd::Open { new_chat: true, .. }));
+        assert!(Cli::try_parse_from(["scenemux", "open", "--fork", "--new-chat"]).is_err());
         assert!(matches!(parse(&["app"]), Cmd::App));
         assert!(
             Cli::try_parse_from(["scenemux"])

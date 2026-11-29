@@ -11,7 +11,8 @@ use gpui::{
 };
 
 use crate::assets::Assets;
-use crate::ipc::{self, Incoming, Reply, Request};
+use crate::chat::agent;
+use crate::ipc::{self, ChatOpen, Incoming, Reply, Request};
 use crate::scene_window::{self, *};
 use crate::store::Store;
 use crate::text_input;
@@ -39,7 +40,7 @@ pub fn run_app() -> ExitCode {
 fn run() -> Result<()> {
     let server = match ipc::claim()? {
         ipc::Claim::Owner(server) => server,
-        ipc::Claim::Taken => return ipc::activate_running(&Request::Open { scene: None }),
+        ipc::Claim::Taken => return ipc::activate_running(&Request::open(None)),
     };
     let (requests, incoming) = async_channel::unbounded::<Incoming>();
     server.serve(requests);
@@ -93,9 +94,9 @@ fn windows(cx: &App) -> Vec<WindowHandle<SceneWindow>> {
 }
 
 fn handle(request: Request, cx: &mut App) -> Reply {
-    let Request::Open { scene } = request;
+    let Request::Open { scene, chat } = request;
     let result = match scene {
-        Some(scene) => open_scene(&scene, cx),
+        Some(scene) => open_scene(&scene, chat, cx),
         None => {
             cx.activate(true);
             match windows(cx).first() {
@@ -107,16 +108,18 @@ fn handle(request: Request, cx: &mut App) -> Reply {
                 }
                 None => prompt_for_scene(cx),
             }
-            Ok(())
+            Ok(None)
         }
     };
-    Reply {
-        error: result.err().map(|e| format!("{e:#}")),
+    match result {
+        Ok(note) => Reply { error: None, note },
+        Err(e) => Reply::failed(format!("{e:#}")),
     }
 }
 
-/// Brings the scene's window forward, opening one if it has none.
-pub fn open_scene(scene: &Path, cx: &mut App) -> Result<()> {
+/// Brings the scene's window forward, opening one if it has none, and
+/// applies `chat` to the scene's chat. Returns what to tell the user.
+pub fn open_scene(scene: &Path, chat: ChatOpen, cx: &mut App) -> Result<Option<String>> {
     let served = engine::scene::served(scene, None)?;
     cx.activate(true);
     let existing = cx
@@ -126,15 +129,30 @@ pub fn open_scene(scene: &Path, cx: &mut App) -> Result<()> {
         .find(|(p, _)| *p == served.scene)
         .map(|(_, h)| *h);
     if let Some(h) = existing {
+        let note = h.update(cx, |w, _, cx| w.open_chat(chat, cx))?;
         cx.defer(move |cx| {
             h.update(cx, |_, window, _| window.activate_window()).ok();
         });
-        return Ok(());
+        return Ok(note);
+    }
+    let mut state = Store::get(cx, &served.scene);
+    let (replacement, note) = agent::on_open(
+        state.chat.as_ref(),
+        chat.fork,
+        chat.replace,
+        chat.new_chat,
+        &served.root,
+        &crate::state::data_dir()?,
+        scene_window::default_backend(),
+    );
+    if let Some(r) = replacement {
+        state.chat = Some(r);
+        Store::set(cx, &served.scene, state);
     }
     let key = served.scene.clone();
     let handle = scene_window::open(served, cx)?;
     cx.global_mut::<Windows>().0.push((key, handle));
-    Ok(())
+    Ok(note)
 }
 
 /// Set while the open panel is up, so closing the last window then doesn't
@@ -158,7 +176,7 @@ fn prompt_for_scene(cx: &mut App) {
         cx.update(|cx| {
             cx.remove_global::<Prompting>();
             if let Some(p) = picked.and_then(|p| p.into_iter().next())
-                && let Err(e) = open_scene(&p, cx)
+                && let Err(e) = open_scene(&p, ChatOpen::default(), cx)
             {
                 eprintln!("scenemux: {e:#}");
             }
@@ -189,7 +207,10 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("n", ToggleNotes, player),
         KeyBinding::new("escape", Cancel, player),
         KeyBinding::new("enter", TimeOnly, Some("Drawing && !TextInput")),
+        KeyBinding::new("enter", AttachNote, Some("NoteEditor")),
         KeyBinding::new("cmd-enter", CopyNote, Some("NoteEditor")),
+        KeyBinding::new("enter", crate::chat::view::Send, Some("Composer")),
+        KeyBinding::new("escape", crate::chat::view::Stop, Some("Composer")),
         KeyBinding::new("shift-cmd-enter", AddNote, Some("NoteEditor")),
         KeyBinding::new("escape", Cancel, Some("NoteEditor")),
         KeyBinding::new("cmd-r", ReloadScene, Some("Player")),
@@ -223,6 +244,6 @@ fn set_menus(cx: &mut App) {
 
 /// `scenemux open`: hands the scene to the running app, launching it
 /// first if needed.
-pub fn open(scene: Option<PathBuf>) -> Result<()> {
-    ipc::send(&Request::Open { scene }, &["app"])
+pub fn open(scene: Option<PathBuf>, chat: ChatOpen) -> Result<()> {
+    ipc::send(&Request::Open { scene, chat }, &["app"])
 }

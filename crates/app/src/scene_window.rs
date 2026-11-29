@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::scene::Served;
@@ -23,6 +24,11 @@ use gpui::{
 use serde_json::{Value, json};
 
 use crate::assets::icon;
+use crate::chat::feed::{self, Feed};
+use crate::chat::frame::SceneInfo;
+use crate::chat::host::{self as chat_host, FrameQuery, Host, Shown};
+use crate::chat::record::{Backend, ChatRecord};
+use crate::chat::view::{ChatPanel, PanelEvent};
 use crate::errors::{self, ErrorLog, SceneError};
 use crate::geometry::{PAD, Region, ViewRect, snap_out};
 use crate::host::{self, CAPTURE_JS, HOST_PATH};
@@ -54,6 +60,7 @@ actions!(
         TimeOnly,
         CopyNote,
         AddNote,
+        AttachNote,
         ReloadScene,
         CloseWindow,
         ToggleFullScreen,
@@ -61,7 +68,7 @@ actions!(
 );
 
 /// The right column's width.
-const COLUMN_W: f32 = 340.0;
+const COLUMN_W: f32 = 420.0;
 /// How long the page may take to answer an inspect before the note is made
 /// without its lines.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -139,10 +146,21 @@ enum Mode {
     },
 }
 
+/// Where a finished note goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum To {
+    /// The clipboard, as Markdown.
+    Copy,
+    /// The Notes list.
+    Keep,
+    /// The chat's next message, as a chip.
+    Chat,
+}
+
 /// A note waiting for the page's inspect answer.
 struct Commit {
     note: Annotation,
-    copy: bool,
+    to: To,
 }
 
 pub struct SceneWindow {
@@ -190,7 +208,22 @@ pub struct SceneWindow {
     flash_task: Option<Task<()>>,
     /// The content size to restore, last seen outside full screen.
     size: Option<[f32; 2]>,
+    chat: Entity<ChatPanel>,
+    /// The scene as the agent's hooks and tools see it.
+    feed: Feed,
+    /// A region shown on the scene for a moment, from a chip in the chat.
+    highlight: Option<Region>,
+    highlight_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The backend of a new chat: `SCENEMUX_AGENT` (`claude` or `pi`), else
+/// Claude Code.
+pub fn default_backend() -> Backend {
+    match std::env::var("SCENEMUX_AGENT").as_deref() {
+        Ok("pi") => Backend::Pi,
+        _ => Backend::Claude,
+    }
 }
 
 impl SceneWindow {
@@ -234,7 +267,40 @@ impl SceneWindow {
         })
         .detach();
 
+        let feed = Feed::default();
+        let (queries, query_rx) = async_channel::unbounded::<FrameQuery>();
+        cx.spawn(async move |this, cx| {
+            while let Ok(q) = query_rx.recv().await {
+                let shown = this
+                    .update(cx, |this, cx| this.show_frame(q.t, cx))
+                    .unwrap_or_else(|_| Err("the scene's window has closed".into()));
+                let _ = q.reply.send(shown);
+            }
+        })
+        .detach();
+        let data_dir = crate::state::data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("scenemux"));
+        let host = Arc::new(Host {
+            feed: feed.clone(),
+            scene: served.scene.clone(),
+            root: served.root.clone(),
+            exe: std::env::current_exe().unwrap_or_else(|_| PathBuf::from("scenemux")),
+            shots: notes::shot_dir(),
+            queries,
+        });
+        let record = state
+            .chat
+            .clone()
+            .filter(|r| !r.id.is_empty())
+            .unwrap_or_else(|| ChatRecord::fresh(default_backend()));
+        let (scene, root) = (served.scene.clone(), served.root.clone());
+        let chat = cx.new(|cx| ChatPanel::new(scene, root, data_dir, host, record, cx));
+
         let subscriptions = vec![
+            cx.subscribe(&chat, |this, _, e: &PanelEvent, cx| match e {
+                PanelEvent::Seek { t, region } => this.show_chip(*t, *region, cx),
+                PanelEvent::Changed => this.persist(cx),
+            }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.close_help(cx);
                 if !window.is_fullscreen() {
@@ -288,6 +354,10 @@ impl SceneWindow {
             size: state
                 .window
                 .or(Some([f32::from(initial.width), f32::from(initial.height)])),
+            chat,
+            feed,
+            highlight: None,
+            highlight_task: None,
             _subscriptions: subscriptions,
         };
         this.create_webview(window);
@@ -394,10 +464,11 @@ impl SceneWindow {
                     self.push_error(e);
                 }
             }
-            "inspect" => self.on_inspect(&v, cx),
+            "inspect" => self.on_inspect(&v, window, cx),
             "crashed" => self.on_crash(window, cx),
             _ => {}
         }
+        self.sync_feed();
         cx.notify();
     }
 
@@ -483,6 +554,7 @@ impl SceneWindow {
 
     /// Wakes up when the reload machine next has something to do.
     fn schedule(&mut self, cx: &mut Context<Self>) {
+        self.sync_feed();
         let Some(at) = self.reload.deadline() else {
             self.poll = None;
             return;
@@ -555,6 +627,94 @@ impl SceneWindow {
 
     fn push_error(&mut self, e: SceneError) {
         self.errors.push(e);
+    }
+
+    /// What the agent's hooks and tools see of the scene: the newest load
+    /// that ended, its errors, and whether a reload is due.
+    fn sync_feed(&self) {
+        let (generation, failed) = match (self.reload.last_failure(), self.reload.shown()) {
+            (Some(f), _) => (Some(f), true),
+            (None, shown) => (shown, false),
+        };
+        let scene = feed::Scene {
+            generation,
+            failed,
+            errors: generation
+                .map(|g| self.errors.of(g).cloned().collect())
+                .unwrap_or_default(),
+            busy: self.reload.pending().is_some() || self.reload.deadline().is_some(),
+        };
+        self.feed.with(|s| {
+            if s.scene != scene {
+                s.set_scene(scene);
+            }
+        });
+    }
+
+    /// The `frame` tool's request: pauses the player at the frame it will
+    /// render.
+    fn show_frame(&mut self, t: f64, cx: &mut Context<Self>) -> Result<Shown, String> {
+        let Some(meta) = &self.meta else {
+            return Err("the scene hasn't loaded yet; try again".into());
+        };
+        let info = SceneInfo {
+            duration: meta.duration,
+            fps: meta.fps,
+            generation: self.reload.shown().unwrap_or(0),
+        };
+        let shown = chat_host::answer(t, info, |t| {
+            self.segment_at(t).map(|s| s.name().to_string())
+        })?;
+        self.go_to(shown.t, cx);
+        Ok(shown)
+    }
+
+    /// Pauses at `t`, leaving a loop that doesn't hold it.
+    fn go_to(&mut self, t: f64, cx: &mut Context<Self>) {
+        if self.meta.is_none() {
+            return;
+        }
+        if self.playing {
+            self.set_t(self.current_t());
+            self.playing = false;
+            self.command("pause()");
+        }
+        if self.loop_id.is_some() {
+            let (a, b) = self.range();
+            if t < a || t > b {
+                self.set_loop(None);
+            }
+        }
+        self.seek(t);
+        cx.notify();
+    }
+
+    /// A chip in the chat was clicked: its time, with its region shown.
+    fn show_chip(&mut self, t: f64, region: Option<Region>, cx: &mut Context<Self>) {
+        self.go_to(t, cx);
+        self.highlight = region;
+        self.send_marks();
+        self.highlight_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(2500)).await;
+            this.update(cx, |this, _| {
+                this.highlight = None;
+                this.send_marks();
+            })
+            .ok();
+        }));
+    }
+
+    /// The banner's "Send to agent": the errors it shows, as a message.
+    fn send_errors(&mut self, cx: &mut Context<Self>) {
+        let report = self.feed.with(|s| {
+            s.take_report()
+                .unwrap_or_else(|| feed::report(&s.scene.errors, s.scene.generation, s.scene.failed))
+        });
+        let text = format!(
+            "The scene in the app reports these errors. Fix them, or tell me why they can't be \
+             fixed.\n\n{report}"
+        );
+        self.chat.update(cx, |c, cx| c.send_text(text, cx));
     }
 
     /// The banner's text: the newest failed reload, or the shown scene's
@@ -827,7 +987,12 @@ impl SceneWindow {
             })
             .collect();
         let (drawing, live, pending) = match &self.mode {
-            Mode::Watching => (false, Value::Null, Value::Null),
+            Mode::Watching => (
+                false,
+                Value::Null,
+                self.highlight
+                    .map_or(Value::Null, |r| json!({ "rect": r.to_json(), "label": "" })),
+            ),
             Mode::Drawing { .. } => (
                 true,
                 self.drag_region().map_or(Value::Null, |r| r.to_json()),
@@ -851,7 +1016,7 @@ impl SceneWindow {
 
     /// Makes the note in the editor: asks the page what's under its region,
     /// starts its screenshot, then copies or keeps it once the page answers.
-    fn commit(&mut self, copy: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit(&mut self, to: To, window: &mut Window, cx: &mut Context<Self>) {
         let Mode::Editing { region } = self.mode else {
             return;
         };
@@ -885,17 +1050,18 @@ impl SceneWindow {
             json!(id),
             region.map_or(Value::Null, |r| r.to_json())
         ));
-        self.committing.push(Commit { note, copy });
-        cx.spawn(async move |this, cx| {
+        self.committing.push(Commit { note, to });
+        cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(INSPECT_TIMEOUT).await;
-            this.update(cx, |this, cx| this.finish_commit(&id, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.finish_commit(&id, window, cx))
+                .ok();
         })
         .detach();
         self.stop_annotating(window, cx);
         cx.notify();
     }
 
-    fn on_inspect(&mut self, v: &Value, cx: &mut Context<Self>) {
+    fn on_inspect(&mut self, v: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let id = v["id"].as_str().unwrap_or("");
         let generation = v["gen"].as_u64().unwrap_or(0);
         if let Some(c) = self.committing.iter_mut().find(|c| c.note.id == id) {
@@ -912,27 +1078,33 @@ impl SceneWindow {
                 c.note.element = v["element"].as_str().map(str::to_string);
             }
             let id = id.to_string();
-            self.finish_commit(&id, cx);
+            self.finish_commit(&id, window, cx);
         }
     }
 
-    fn finish_commit(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn finish_commit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.committing.iter().position(|c| c.note.id == id) else {
             return;
         };
-        let Commit { note, copy } = self.committing.remove(i);
-        if copy {
-            cx.write_to_clipboard(ClipboardItem::new_string(notes::copy_one(
-                &note,
-                None,
-                &self.scene,
-            )));
-            self.show_flash("Copied the note", cx);
-        } else {
-            self.notes.push(note);
-            self.show_flash("Added to notes", cx);
-            self.send_marks();
-            self.persist(cx);
+        let Commit { note, to } = self.committing.remove(i);
+        match to {
+            To::Copy => {
+                cx.write_to_clipboard(ClipboardItem::new_string(notes::copy_one(
+                    &note,
+                    None,
+                    &self.scene,
+                )));
+                self.show_flash("Copied the note", cx);
+            }
+            To::Keep => {
+                self.notes.push(note);
+                self.show_flash("Added to notes", cx);
+                self.send_marks();
+                self.persist(cx);
+            }
+            To::Chat => {
+                self.chat.update(cx, |c, cx| c.attach(note, window, cx));
+            }
         }
         cx.notify();
     }
@@ -991,10 +1163,13 @@ impl SceneWindow {
             .chain(self.committing.iter_mut().map(|c| &mut c.note))
             .find(|n| n.id == id);
         if let Some(n) = note {
-            n.shot.status = status;
+            n.shot.status = status.clone();
             self.persist(cx);
             cx.notify();
         }
+        let id = id.to_string();
+        self.chat
+            .update(cx, |c, cx| c.set_chip_status(&id, status, cx));
     }
 
     fn delete_note(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1022,7 +1197,7 @@ impl SceneWindow {
 
     // ---------- Window state ----------
 
-    pub fn project_state(&self) -> ProjectState {
+    pub fn project_state(&self, cx: &App) -> ProjectState {
         ProjectState {
             t: round3(self.current_t()),
             speed: self.speed,
@@ -1030,11 +1205,13 @@ impl SceneWindow {
             window: self.size,
             column: self.column,
             notes: self.notes.clone(),
+            chat: Some(self.chat.read(cx).record.clone()).filter(|r| r.started()),
         }
     }
 
     pub fn persist(&self, cx: &mut App) {
-        Store::set(cx, &self.scene, self.project_state());
+        let state = self.project_state(cx);
+        Store::set(cx, &self.scene, state);
     }
 
     fn toggle_help(&mut self, _: &ToggleHelp, window: &mut Window, cx: &mut Context<Self>) {
@@ -1076,6 +1253,33 @@ impl SceneWindow {
                 h.update(cx, |_, window, _| window.remove_window()).ok();
             });
         }
+    }
+
+    /// `scenemux open` for this open scene: applies its chat options.
+    /// Returns what to tell the user.
+    pub fn open_chat(&mut self, open: crate::ipc::ChatOpen, cx: &mut Context<Self>) -> Option<String> {
+        let data_dir = crate::state::data_dir().ok()?;
+        let root = self.root.clone();
+        let (replacement, note) = self.chat.update(cx, |c, cx| {
+            let (r, note) = crate::chat::agent::on_open(
+                Some(&c.record),
+                open.fork,
+                open.replace,
+                open.new_chat,
+                &root,
+                &data_dir,
+                default_backend(),
+            );
+            if let Some(r) = r.clone() {
+                c.replace(r, cx);
+            }
+            (r, note)
+        });
+        if replacement.is_some() {
+            self.column = true;
+            self.persist(cx);
+        }
+        note
     }
 
     fn toggle_notes(&mut self, _: &ToggleNotes, _: &mut Window, cx: &mut Context<Self>) {
@@ -1435,6 +1639,11 @@ impl SceneWindow {
                         .text_color(rgb(TEXT))
                         .child(detail),
                 )
+                .when(!self.chat.read(cx).busy(), |d| {
+                    d.child(text_button("senderrors", "Send to agent", true).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.send_errors(cx)),
+                    ))
+                })
                 .child(text_button("dismiss", "✕", false).on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
                         this.dismissed = Some(generation);
@@ -1487,8 +1696,9 @@ impl SceneWindow {
             col = col.child(
                 div()
                     .key_context("NoteEditor")
-                    .on_action(cx.listener(|this, _: &CopyNote, w, cx| this.commit(true, w, cx)))
-                    .on_action(cx.listener(|this, _: &AddNote, w, cx| this.commit(false, w, cx)))
+                    .on_action(cx.listener(|this, _: &CopyNote, w, cx| this.commit(To::Copy, w, cx)))
+                    .on_action(cx.listener(|this, _: &AddNote, w, cx| this.commit(To::Keep, w, cx)))
+                    .on_action(cx.listener(|this, _: &AttachNote, w, cx| this.commit(To::Chat, w, cx)))
                     .on_action(cx.listener(Self::cancel))
                     .m_3()
                     .p_3()
@@ -1520,13 +1730,20 @@ impl SceneWindow {
                                     |this, _: &ClickEvent, w, cx| this.stop_annotating(w, cx),
                                 )),
                             )
-                            .child(text_button("eadd", "Add to notes ⇧⌘↵", false).on_click(
+                            .child(text_button("eadd", "Keep ⇧⌘↵", false).on_click(
                                 cx.listener(|this, _: &ClickEvent, w, cx| {
-                                    this.commit(false, w, cx)
+                                    this.commit(To::Keep, w, cx)
                                 }),
                             ))
-                            .child(text_button("ecopy", "Copy ⌘↵", true).on_click(
-                                cx.listener(|this, _: &ClickEvent, w, cx| this.commit(true, w, cx)),
+                            .child(text_button("ecopy", "Copy ⌘↵", false).on_click(
+                                cx.listener(|this, _: &ClickEvent, w, cx| {
+                                    this.commit(To::Copy, w, cx)
+                                }),
+                            ))
+                            .child(text_button("echat", "To chat ↵", true).on_click(
+                                cx.listener(|this, _: &ClickEvent, w, cx| {
+                                    this.commit(To::Chat, w, cx)
+                                }),
                             )),
                     ),
             );
@@ -1534,8 +1751,8 @@ impl SceneWindow {
 
         let mut list = div()
             .id("notelist")
-            .flex_1()
-            .min_h_0()
+            .flex_none()
+            .max_h(px(240.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1693,20 +1910,7 @@ impl SceneWindow {
                     ),
             );
         }
-        col.child(
-            div()
-                .h(px(120.))
-                .flex_none()
-                .m_3()
-                .p_3()
-                .rounded_lg()
-                .border_1()
-                .border_dashed()
-                .border_color(rgb(BORDER))
-                .text_xs()
-                .text_color(rgb(MUTED))
-                .child("Chat with the agent will live here."),
-        )
+        col.child(div().flex_1().min_h_0().child(self.chat.clone()))
     }
 }
 

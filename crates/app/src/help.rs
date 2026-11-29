@@ -15,6 +15,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("0", "Back to the start"),
     ("A", "Annotate this frame"),
     ("A  ↵", "Annotate just the time"),
+    ("↵", "Send the note to the chat"),
     ("⌘↵", "Copy the note"),
     ("⇧⌘↵", "Add the note to Notes"),
     ("N", "Show / hide the notes column"),

@@ -11,3 +11,4 @@ pub mod frame;
 pub mod host;
 pub mod pi;
 pub mod record;
+pub mod view;

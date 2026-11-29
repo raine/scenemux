@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::chat::record::ForkSource;
 use crate::state::{DATA_DIR_VAR, data_dir};
 
 const SOCKET: &str = "scenemux.sock";
@@ -43,7 +44,33 @@ pub enum Request {
     Open {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scene: Option<PathBuf>,
+        /// What to do with the scene's chat.
+        #[serde(flatten)]
+        chat: ChatOpen,
     },
+}
+
+impl Request {
+    pub fn open(scene: Option<PathBuf>) -> Self {
+        Request::Open {
+            scene,
+            chat: ChatOpen::default(),
+        }
+    }
+}
+
+/// The chat part of an open request (see [`crate::chat::record::decide`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatOpen {
+    /// The agent session `scenemux open` ran in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<ForkSource>,
+    /// Replace an existing chat with the fork (`--fork`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
+    /// Replace an existing chat with a new one (`--new-chat`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new_chat: bool,
 }
 
 /// `{}` on success.
@@ -51,6 +78,18 @@ pub enum Request {
 pub struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Something the CLI tells the user, on success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Reply {
+    pub fn failed(error: impl Into<String>) -> Self {
+        Reply {
+            error: Some(error.into()),
+            note: None,
+        }
+    }
 }
 
 pub fn parse_request(line: &str) -> Result<Request> {
@@ -155,20 +194,14 @@ fn answer(
             requests.send_blocking((request, send)).ok();
             match recv.recv_timeout(reply_timeout) {
                 Ok(reply) => reply,
-                Err(RecvTimeoutError::Timeout) => Reply {
-                    error: Some(format!(
-                        "the app didn't respond within {}s",
-                        reply_timeout.as_secs_f32()
-                    )),
-                },
-                Err(RecvTimeoutError::Disconnected) => Reply {
-                    error: Some("the app is shutting down".into()),
-                },
+                Err(RecvTimeoutError::Timeout) => Reply::failed(format!(
+                    "the app didn't respond within {}s",
+                    reply_timeout.as_secs_f32()
+                )),
+                Err(RecvTimeoutError::Disconnected) => Reply::failed("the app is shutting down"),
             }
         }
-        Err(err) => Reply {
-            error: Some(format!("{err:#}")),
-        },
+        Err(err) => Reply::failed(format!("{err:#}")),
     };
     write_line(&stream, &reply)
 }
@@ -266,10 +299,13 @@ fn exchange(stream: UnixStream, request: &Request) -> Result<()> {
         .context("waiting for the app's reply")?;
     let reply: Reply = serde_json::from_str(&line)
         .with_context(|| format!("unexpected reply from the app: {line:?}"))?;
-    match reply.error {
-        Some(error) => bail!("{error}"),
-        None => Ok(()),
+    if let Some(error) = reply.error {
+        bail!("{error}");
     }
+    if let Some(note) = reply.note {
+        eprintln!("scenemux: {note}");
+    }
+    Ok(())
 }
 
 fn write_line(mut stream: &UnixStream, value: &impl Serialize) -> Result<()> {
@@ -322,16 +358,14 @@ mod tests {
     fn request_lines() {
         assert_eq!(
             parse_request(r#"{"request":"open","scene":"/a/scene.html"}"#).unwrap(),
-            Request::Open {
-                scene: Some("/a/scene.html".into())
-            }
+            Request::open(Some("/a/scene.html".into()))
         );
         assert_eq!(
             parse_request("{\"request\":\"open\"}\n").unwrap(),
-            Request::Open { scene: None }
+            Request::open(None)
         );
         assert_eq!(
-            serde_json::to_string(&Request::Open { scene: None }).unwrap(),
+            serde_json::to_string(&Request::open(None)).unwrap(),
             r#"{"request":"open"}"#
         );
         let err = parse_request(r#"{"request":"quit"}"#)
@@ -346,6 +380,14 @@ mod tests {
         let (_dir, socket, received) = serve(Duration::from_secs(5));
         let scene = Request::Open {
             scene: Some("/x.html".into()),
+            chat: ChatOpen {
+                fork: Some(ForkSource::Pi {
+                    session_file: "/s.jsonl".into(),
+                    agent_dir: None,
+                }),
+                replace: true,
+                new_chat: false,
+            },
         };
         let ok = request(&socket, scene.clone());
         let (got, reply) = received.recv_blocking().unwrap();
@@ -353,10 +395,11 @@ mod tests {
         reply.try_send(Reply::default()).unwrap();
         ok.join().unwrap().unwrap();
 
-        let failing = request(&socket, Request::Open { scene: None });
+        let failing = request(&socket, Request::open(None));
         let (_, reply) = received.recv_blocking().unwrap();
         reply
             .try_send(Reply {
+                note: None,
                 error: Some("no scene at /x.html".into()),
             })
             .unwrap();
@@ -380,13 +423,13 @@ mod tests {
     #[test]
     fn unanswered_requests_time_out() {
         let (_dir, socket, received) = serve(Duration::from_millis(100));
-        let err = request(&socket, Request::Open { scene: None })
+        let err = request(&socket, Request::open(None))
             .join()
             .unwrap()
             .unwrap_err();
         assert_eq!(err.to_string(), "the app didn't respond within 0.1s");
         drop(received);
-        let err = request(&socket, Request::Open { scene: None })
+        let err = request(&socket, Request::open(None))
             .join()
             .unwrap()
             .unwrap_err();
