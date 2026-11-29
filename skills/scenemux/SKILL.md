@@ -10,6 +10,7 @@ scenemux plays it, renders it, and packs it into a single file.
 
 ```
 scenemux init [dir]                  scene.html, storyboard.md, .gitignore from the template
+scenemux open [scene.html]           the scene in the desktop app, with a chat that continues this session
 scenemux serve [scene.html]          player at http://localhost:4173/ (or the next free port) with live reload
 scenemux stills scene.html 1 4.5     out/still-<t>.png
 scenemux shot scene.html 4.5 out/x.png [x y w h]
@@ -78,7 +79,8 @@ The scene is a 1920×1080 page that defines:
    video, get a second opinion on the story before building.
 2. Build the scene beat by beat. Check each with `scenemux stills` and read
    the PNGs; look at transitions mid-move, not only the holds.
-3. Start `scenemux serve` for the user. They scrub, loop segments
+3. Open the scene for the user with `scenemux open` (or `scenemux serve`
+   for a browser player). They scrub, loop segments
    (double-click a timeline block), and annotate. The player is the review
    surface: while the user is reviewing, check your changes with stills and
    do not render the video.
@@ -98,3 +100,21 @@ note has the time and frame, the segment, the region, the scene's `inspect`
 lines, the element under the region, and a screenshot path in the temp
 directory. Read the screenshot, find the code from the element and camera
 lines, fix it, then render a still at that time to confirm.
+
+## Inside the app
+
+`scenemux open` run from a Claude Code or pi session opens the scene with a
+chat beside it that continues that session, if the scene has no chat yet
+(`--fork` replaces its chat, `--new-chat` starts a fresh one). An agent in that
+chat works on the open scene:
+
+- The app is already playing the scene and reloads it when files change. Do
+  not run `scenemux serve` or `scenemux open`, or open a browser.
+- The `frame` tool renders the frame at `t`, or a region of it at 2x, and
+  moves the user's player there. Use it instead of `scenemux stills` to look
+  at your work.
+- Errors from the scene (exceptions, failed loads) arrive on their own after
+  an edit, or before the turn ends. Fix them; there is no need to check for
+  them.
+- The user's annotations arrive as `<scenemux-note>` blocks with their
+  screenshots attached as images.
