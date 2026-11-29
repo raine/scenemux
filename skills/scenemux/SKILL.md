@@ -14,12 +14,11 @@ scenemux serve [scene.html]          player at http://localhost:4173/ (or the ne
 scenemux stills scene.html 1 4.5     out/still-<t>.png
 scenemux shot scene.html 4.5 out/x.png [x y w h]
 scenemux video [scene.html]          out/<name>.mp4 (--start 4 --frames 90 for a test clip)
-scenemux build [scene.html]          out/scene.html: player + scene, opens from disk (--subset fonts,
-                                      --viewer for a watch-only player to share)
+scenemux build [scene.html]          out/scene.html: watch-only player + scene, opens from disk (--subset fonts)
 ```
 
-Run `scenemux --help` for every flag. Rendering uses the installed Google
-Chrome (or `CHROME=<path>`) and ffmpeg.
+Run `scenemux --help` for every flag. Rendering uses macOS WebKit and
+ffmpeg; `serve` runs on Bun.
 
 Keep video work in the project's agent docs location (for example
 `history/YYYY-MM-DD-<name>-video/`): `scene.html`, `assets/`, `storyboard.md`.

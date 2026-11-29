@@ -12,11 +12,16 @@ move a camera over it.
 
 ```sh
 git clone <this repo> ~/code/scenemux
-cd ~/code/scenemux && bun install && bun link
+cd ~/code/scenemux
+cargo install --path crates/scenemux   # the scenemux command
+bun install                             # for scenemux serve
 ```
 
-Needs Bun 1.2+, Google Chrome, and ffmpeg for video. `build --subset`
-uses `uvx` to run fonttools.
+Needs macOS, since rendering uses the system WebKit, run from a logged-in
+desktop session (a locked screen is fine; a bare SSH session isn't). Also
+needs Rust (rustup installs the version pinned in `rust-toolchain.toml`),
+ffmpeg for video, and Bun 1.2+ for `serve`, which runs the Bun CLI in this
+checkout. `build --subset` uses `uvx` to run fonttools.
 
 ## Use
 
@@ -25,8 +30,7 @@ scenemux init my-video && cd my-video
 scenemux serve                 # player at http://localhost:4173/ (or the next free port)
 scenemux stills scene.html 2   # out/still-2.png
 scenemux video                 # out/scene.mp4
-scenemux build                 # out/scene.html, opens from disk
-scenemux build --viewer        # the same with a watch-only player, for sharing
+scenemux build                 # out/scene.html: watch-only player + scene, opens from disk
 ```
 
 `scenemux --help` lists every flag.
@@ -45,7 +49,7 @@ A scene is a 1920×1080 HTML page that defines:
 | `inspect(rect \| null)`  |          | Extra lines for annotations, e.g. the camera shot      |
 
 `seek` must depend on `t` alone: the renderer seeks frames out of order
-across several Chrome instances. `scenemux init` starts from a template with
+across several pages. `scenemux init` starts from a template with
 a timeline, a camera with named shots, captions and typing.
 
 ## Player
@@ -76,8 +80,10 @@ link sibling directories such as an app mock. Player routes are under `/__`.
 
 ## Rendering
 
-Each worker is its own Chrome, capturing over CDP into its own ffmpeg
-segment; segments are joined without re-encoding. Frames are captured at 2x,
+Each worker is a WebKit page (4 by default, `--workers`) that draws a
+contiguous run of frames into its own ffmpeg segment; segments are joined
+without re-encoding. Pages load the scene over a loopback server with the
+same root as `serve` (`--root` overrides). Frames are captured at 2x,
 downscaled at 16 bits per channel and dithered to 8-bit, so dark gradients
 don't band. Output is H.264, CRF 14, BT.709.
 
