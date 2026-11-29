@@ -14,7 +14,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
-use objc2_foundation::{NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
+use objc2_foundation::{
+    NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+};
 use objc2_web_kit::{
     WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
@@ -114,13 +116,16 @@ impl WebView {
         user_script: &str,
         tx: Sender<String>,
     ) -> anyhow::Result<Self> {
-        let mtm = MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("not on the main thread"))?;
-        let parent = gpui_view(window).ok_or_else(|| anyhow::anyhow!("the window has no AppKit view"))?;
+        let mtm =
+            MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("not on the main thread"))?;
+        let parent =
+            gpui_view(window).ok_or_else(|| anyhow::anyhow!("the window has no AppKit view"))?;
         unsafe {
             let container: Retained<Passthrough> =
                 msg_send![Passthrough::alloc(mtm), initWithFrame: parent.bounds()];
             container.setAutoresizingMask(
-                NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
             parent.addSubview(&container);
 
@@ -146,7 +151,8 @@ impl WebView {
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*handler)));
             // No white flash before the host page's first paint.
             let no = NSNumber::new_bool(false);
-            let _: () = msg_send![&*view, setValue: &*no, forKey: &*NSString::from_str("drawsBackground")];
+            let _: () =
+                msg_send![&*view, setValue: &*no, forKey: &*NSString::from_str("drawsBackground")];
             container.addSubview(&view);
 
             let url = NSURL::URLWithString(&NSString::from_str(url))
@@ -178,10 +184,6 @@ impl WebView {
                 .evaluateJavaScript_completionHandler(&NSString::from_str(js), None)
         };
     }
-
-    pub fn set_hidden(&self, hidden: bool) {
-        self.view.setHidden(hidden);
-    }
 }
 
 impl Drop for WebView {
@@ -191,5 +193,24 @@ impl Drop for WebView {
         }
         self.view.removeFromSuperview();
         self.container.removeFromSuperview();
+    }
+}
+
+/// With `SCENEMUX_FLOAT=1`, keeps a debug build's window above other apps'
+/// windows and on every Space, so it keeps drawing (GPUI stops drawing
+/// occluded windows) while automated checks drive it on a busy desktop. A
+/// floated window can't enter full screen.
+#[cfg(debug_assertions)]
+pub fn float_window(window: &gpui::Window) {
+    if std::env::var_os("SCENEMUX_FLOAT").is_none() {
+        return;
+    }
+    if let Some(view) = gpui_view(window)
+        && let Some(win) = view.window()
+    {
+        // NSFloatingWindowLevel.
+        win.setLevel(3);
+        // canJoinAllSpaces | fullScreenAuxiliary.
+        win.setCollectionBehavior(objc2_app_kit::NSWindowCollectionBehavior(1 << 0 | 1 << 8));
     }
 }
