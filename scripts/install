@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Builds Scenemux.app and installs it: the app into /Applications and a
+# `scenemux` symlink into ~/.local/bin pointing at the binary inside the
+# installed app, so the CLI and the app are always the same build. Writes
+# nothing outside those two directories (or the ones given with --app-dir
+# and --bin-dir), and only replaces an earlier Scenemux install there.
+set -euo pipefail
+
+usage() {
+  cat <<USAGE
+Usage: scripts/install [--app-dir DIR] [--bin-dir DIR] [--app APP]
+
+  --app-dir DIR  where Scenemux.app goes (default: /Applications)
+  --bin-dir DIR  where the scenemux symlink goes (default: ~/.local/bin)
+  --app APP      install this built Scenemux.app instead of building one
+USAGE
+}
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+app_dir="/Applications"
+bin_dir="$HOME/.local/bin"
+built=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --app-dir) app_dir="${2:?--app-dir needs a directory}"; shift 2 ;;
+    --bin-dir) bin_dir="${2:?--bin-dir needs a directory}"; shift 2 ;;
+    --app) built="${2:?--app needs a bundle}"; shift 2 ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+
+identifier="$(plutil -extract CFBundleIdentifier raw "$root/macos/Info.plist")"
+app="$app_dir/Scenemux.app"
+link="$bin_dir/scenemux"
+
+bundle_id() {
+  plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null || true
+}
+
+# Only ever replace a previous Scenemux install.
+check_targets() {
+  if [[ -L $app || (-e $app && "$(bundle_id "$app")" != "$identifier") ]]; then
+    echo "install: $app exists and isn't Scenemux; not replacing it" >&2
+    exit 1
+  fi
+  if [[ -L $link ]]; then
+    if [[ "$(readlink "$link")" != */Scenemux.app/Contents/MacOS/scenemux ]]; then
+      echo "install: $link links somewhere other than Scenemux; not replacing it" >&2
+      exit 1
+    fi
+  elif [[ -e $link ]]; then
+    echo "install: $link exists and isn't a symlink (a cargo install?); remove it first" >&2
+    exit 1
+  fi
+}
+
+check_targets
+if [[ -z $built ]]; then
+  built="$("$root/scripts/bundle")"
+elif [[ "$(bundle_id "$built")" != "$identifier" ]]; then
+  echo "install: $built isn't a Scenemux.app" >&2
+  exit 1
+fi
+
+mkdir -p "$app_dir" "$bin_dir"
+staging="$(mktemp -d "$app_dir/.Scenemux.XXXXXX")"
+trap 'rm -rf "$staging"' EXIT
+ditto "$built" "$staging/Scenemux.app"
+# Swap the whole bundle, keeping the old one until the new one is in place,
+# so a running app keeps its executable.
+if [[ -e $app ]]; then mv "$app" "$staging/Scenemux.app.old"; fi
+if ! mv "$staging/Scenemux.app" "$app"; then
+  if [[ -e "$staging/Scenemux.app.old" ]]; then mv "$staging/Scenemux.app.old" "$app"; fi
+  exit 1
+fi
+ln -sfn "$app/Contents/MacOS/scenemux" "$link"
+
+echo "Installed $app"
+echo "Linked $link"
+case ":$PATH:" in
+  *":$bin_dir:"*) ;;
+  *) echo "Note: $bin_dir isn't on PATH; add it to use the scenemux command." ;;
+esac
