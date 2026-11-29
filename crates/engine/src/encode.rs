@@ -264,7 +264,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn args_match_bun_with_colour_tags_fixed() {
+    fn args_with_colour_tags() {
         let e = Encoding {
             fps: 60.0,
             crf: 14.0,

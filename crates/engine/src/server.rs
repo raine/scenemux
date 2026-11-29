@@ -10,7 +10,7 @@
 //! Everything under `/__scenemux/` is reserved: it never resolves to a file.
 //! Control endpoints live under `/__scenemux/control/`.
 //!
-//! Paths resolve lexically against the root, like `scenemux serve`: `..`
+//! Paths resolve lexically against the root: `..`
 //! can't leave the root, but symlinks inside it are followed wherever they
 //! point.
 
@@ -28,7 +28,7 @@ use anyhow::{Result, bail};
 
 use crate::scene::normalize;
 
-/// Content types by lowercase extension, as `scenemux serve` sends them.
+/// Content types by lowercase extension.
 pub fn mime(path: &Path) -> &'static str {
     let ext = path
         .extension()

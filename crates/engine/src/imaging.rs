@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn crop_clamps_like_bun() {
+    fn crop_clamps_to_the_frame() {
         let f = frame(WIDTH * 2, HEIGHT * 2);
         let c = crop(
             f.clone(),

@@ -23,8 +23,8 @@ pub fn instructions(scene: &Path, root: &Path) -> String {
          with the user. The working directory is {root}, the scene's repository.\n\
          \n\
          - The app shows the scene beside this chat and reloads it whenever a file it uses \
-         changes, keeping the user's place. Don't run `scenemux serve` or `scenemux open`, \
-         and don't open a browser: the user is already watching.\n\
+         changes, keeping the user's place. Don't run `scenemux open` or open a browser: the \
+         user is already watching.\n\
          - To see a frame, call the `frame` tool with `t` in seconds, and a `region` \
          {{x, y, w, h}} of the 1920×1080 frame to look closely. It renders the files as they \
          are now, exactly as the video will, and moves the user's player to that time. Prefer \

@@ -19,7 +19,7 @@ use regex::Regex;
 use crate::scene::{self, normalize};
 
 /// The watch-only player the scene is inlined into.
-pub const VIEWER: &str = include_str!("../../../src/viewer.html");
+pub const VIEWER: &str = include_str!("../assets/viewer.html");
 
 /// Data URI types by extension; only these are inlined.
 const MIME: [(&str, &str); 12] = [
@@ -347,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn asset_regex_matches_like_bun() {
+    fn asset_regex_matches() {
         let re = asset_regex();
         let found = |s: &str| {
             re.find_iter(s)

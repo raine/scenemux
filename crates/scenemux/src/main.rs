@@ -109,18 +109,12 @@ enum Cmd {
     },
     /// One HTML file with a watch-only player and the scene inlined (out/<scene>.html)
     Build(BuildArgs),
-    /// Player at http://localhost:4173/ with live reload and annotations
-    /// (runs the Bun CLI in the scenemux checkout)
-    #[command(after_help = "Options, passed to the Bun CLI:\n  \
-      --port <n>    4173, or the next free port when it's taken\n  \
-      --root <dir>  Directory served (the git repository holding the scene, or the scene's directory)")]
+    /// Removed: the desktop app (`scenemux open`) replaced the browser
+    /// player. Kept hidden so old habits get a pointer instead of an
+    /// unknown-command error.
+    #[command(hide = true, disable_help_flag = true)]
     Serve {
-        /// [scene.html] [--port <n>] [--root <dir>]
-        #[arg(
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            value_name = "ARGS"
-        )]
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         rest: Vec<String>,
     },
 }
@@ -147,37 +141,12 @@ struct BuildArgs {
     viewer: bool,
 }
 
-/// The Bun CLI in the checkout this binary was built from, which still
-/// provides `serve`.
-const BUN_CLI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bin/scenemux.mjs");
-
-/// Replaces this process with `bun <BUN_CLI> serve <args>`, so the player gets
-/// the terminal and signals directly.
-fn serve(args: &[String]) -> ExitCode {
-    use std::os::unix::process::CommandExt;
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        use clap::CommandFactory;
-        let mut cmd = Cli::command();
-        let _ = cmd.find_subcommand_mut("serve").unwrap().print_help();
-        return ExitCode::SUCCESS;
-    }
-    let cli = std::path::Path::new(BUN_CLI);
-    if !cli.is_file() {
-        eprintln!(
-            "scenemux: serve runs {BUN_CLI}, which is gone; rebuild from a scenemux checkout"
-        );
-        return ExitCode::FAILURE;
-    }
-    let err = std::process::Command::new("bun")
-        .arg(cli)
-        .arg("serve")
-        .args(args)
-        .exec();
-    if err.kind() == std::io::ErrorKind::NotFound {
-        eprintln!("scenemux: serve needs Bun (https://bun.sh) for now");
-    } else {
-        eprintln!("scenemux: running bun: {err}");
-    }
+/// Answers `scenemux serve` with a pointer to `scenemux open`.
+fn serve_removed() -> ExitCode {
+    eprintln!(
+        "scenemux: serve was removed; `scenemux open [scene.html]` plays the scene in the \
+         desktop app, with live reload and annotations"
+    );
     ExitCode::FAILURE
 }
 
@@ -213,7 +182,7 @@ fn open(scene: Option<PathBuf>, fork: bool, new_chat: bool) -> Result<()> {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let command = match cli.command {
-        Some(Cmd::Serve { rest }) => return serve(&rest),
+        Some(Cmd::Serve { .. }) => return serve_removed(),
         Some(Cmd::App) => return app::run_app(),
         None => Cmd::Open {
             scene: None,
@@ -396,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn video_flags_match_bun() {
+    fn video_flags() {
         let Cmd::Video {
             scene,
             name,
@@ -532,9 +501,16 @@ mod tests {
         assert!(matches!(parse(&["open"]), Cmd::Open { scene: None, .. }));
         assert!(matches!(
             parse(&["open", "--fork"]),
-            Cmd::Open { fork: true, new_chat: false, .. }
+            Cmd::Open {
+                fork: true,
+                new_chat: false,
+                ..
+            }
         ));
-        assert!(matches!(parse(&["open", "--new-chat"]), Cmd::Open { new_chat: true, .. }));
+        assert!(matches!(
+            parse(&["open", "--new-chat"]),
+            Cmd::Open { new_chat: true, .. }
+        ));
         assert!(Cli::try_parse_from(["scenemux", "open", "--fork", "--new-chat"]).is_err());
         assert!(matches!(parse(&["app"]), Cmd::App));
         assert!(
@@ -546,17 +522,15 @@ mod tests {
     }
 
     #[test]
-    fn init_and_serve() {
+    fn init_and_removed_serve() {
         let Cmd::Init { dir } = parse(&["init", "my-video"]) else {
             panic!()
         };
         assert_eq!(dir, Some(PathBuf::from("my-video")));
-        // serve's arguments are the Bun CLI's.
-        let Cmd::Serve { rest } = parse(&["serve", "scene.html", "--port", "1", "--root", ".."])
-        else {
-            panic!()
-        };
-        assert_eq!(rest, ["scene.html", "--port", "1", "--root", ".."]);
-        assert!(std::path::Path::new(BUN_CLI).is_file());
+        // serve parses whatever follows, so it reaches its pointer to open.
+        assert!(matches!(
+            parse(&["serve", "scene.html", "--port", "1", "--help"]),
+            Cmd::Serve { .. }
+        ));
     }
 }
