@@ -84,10 +84,18 @@ enum Cmd {
     },
     /// One HTML file with a watch-only player and the scene inlined (out/<scene>.html)
     Build(BuildArgs),
-    /// Not in this binary yet: use `bun bin/scenemux.mjs serve`
-    #[command(hide = true)]
+    /// Player at http://localhost:4173/ with live reload and annotations
+    /// (runs the Bun CLI in the scenemux checkout)
+    #[command(after_help = "Options, passed to the Bun CLI:\n  \
+      --port <n>    4173, or the next free port when it's taken\n  \
+      --root <dir>  Directory served (the git repository holding the scene, or the scene's directory)")]
     Serve {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        /// [scene.html] [--port <n>] [--root <dir>]
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARGS"
+        )]
         rest: Vec<String>,
     },
 }
@@ -114,8 +122,45 @@ struct BuildArgs {
     viewer: bool,
 }
 
+/// The Bun CLI in the checkout this binary was built from, which still
+/// provides `serve`.
+const BUN_CLI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bin/scenemux.mjs");
+
+/// Replaces this process with `bun <BUN_CLI> serve <args>`, so the player gets
+/// the terminal and signals directly.
+fn serve(args: &[String]) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        use clap::CommandFactory;
+        let mut cmd = Cli::command();
+        let _ = cmd.find_subcommand_mut("serve").unwrap().print_help();
+        return ExitCode::SUCCESS;
+    }
+    let cli = std::path::Path::new(BUN_CLI);
+    if !cli.is_file() {
+        eprintln!(
+            "scenemux: serve runs {BUN_CLI}, which is gone; rebuild from a scenemux checkout"
+        );
+        return ExitCode::FAILURE;
+    }
+    let err = std::process::Command::new("bun")
+        .arg(cli)
+        .arg("serve")
+        .args(args)
+        .exec();
+    if err.kind() == std::io::ErrorKind::NotFound {
+        eprintln!("scenemux: serve needs Bun (https://bun.sh) for now");
+    } else {
+        eprintln!("scenemux: running bun: {err}");
+    }
+    ExitCode::FAILURE
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Cmd::Serve { rest } = &cli.command {
+        return serve(rest);
+    }
     let cancel = CancelToken::new();
     {
         let cancel = cancel.clone();
@@ -259,11 +304,7 @@ fn run(cmd: Cmd, cancel: &CancelToken) -> Result<()> {
                 built.bytes as f64 / 1e6
             );
         }
-        Cmd::Serve { .. } => {
-            bail!(
-                "serve isn't in this binary yet; run `bun bin/scenemux.mjs serve` from the scenemux checkout"
-            )
-        }
+        Cmd::Serve { .. } => unreachable!("main runs serve"),
     }
     Ok(())
 }
@@ -411,9 +452,12 @@ mod tests {
             panic!()
         };
         assert_eq!(dir, Some(PathBuf::from("my-video")));
-        assert!(matches!(
-            parse(&["serve", "--port", "1"]),
-            Cmd::Serve { .. }
-        ));
+        // serve's arguments are the Bun CLI's.
+        let Cmd::Serve { rest } = parse(&["serve", "scene.html", "--port", "1", "--root", ".."])
+        else {
+            panic!()
+        };
+        assert_eq!(rest, ["scene.html", "--port", "1", "--root", ".."]);
+        assert!(std::path::Path::new(BUN_CLI).is_file());
     }
 }
