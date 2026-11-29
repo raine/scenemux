@@ -11,7 +11,6 @@ scenemux plays it, renders it, and packs it into a single file.
 ```
 scenemux init [dir]                  scene.html, storyboard.md, .gitignore from the template
 scenemux open [scene.html]           the scene in the desktop app, with a chat that continues this session
-scenemux serve [scene.html]          player at http://localhost:4173/ (or the next free port) with live reload
 scenemux stills scene.html 1 4.5     out/still-<t>.png
 scenemux shot scene.html 4.5 out/x.png [x y w h]
 scenemux video [scene.html]          out/<name>.mp4 (--start 4 --frames 90 for a test clip)
@@ -19,7 +18,7 @@ scenemux build [scene.html]          out/scene.html: watch-only player + scene, 
 ```
 
 Run `scenemux --help` for every flag. Rendering uses macOS WebKit and
-ffmpeg; `serve` runs on Bun.
+ffmpeg.
 
 Keep video work in the project's agent docs location (for example
 `history/YYYY-MM-DD-<name>-video/`): `scene.html`, `assets/`, `storyboard.md`.
@@ -49,8 +48,8 @@ The scene is a 1920×1080 page that defines:
 - **One timeline object.** Put every beat time in `const T = {...}` and derive
   everything else from it, so retiming is one edit.
 - **Reuse the real UI.** Link the app's stylesheet or an HTML mock with a
-  relative path (`../mock/style.css`); the server's root is the git repository,
-  so sibling directories resolve. Real markup beats redrawn imitations.
+  relative path (`../mock/style.css`); the scene is served from its git
+  repository, so sibling directories resolve. Real markup beats redrawn imitations.
 - **A camera over a world.** Put the UI in `#world` and move it with one
   transform. Name shots as functions returning world rects measured live
   with `getBoundingClientRect`, and list moves as
@@ -79,9 +78,8 @@ The scene is a 1920×1080 page that defines:
    video, get a second opinion on the story before building.
 2. Build the scene beat by beat. Check each with `scenemux stills` and read
    the PNGs; look at transitions mid-move, not only the holds.
-3. Open the scene for the user with `scenemux open` (or `scenemux serve`
-   for a browser player). They scrub, loop segments
-   (double-click a timeline block), and annotate. The player is the review
+3. Open the scene for the user with `scenemux open`. They scrub, loop
+   segments (double-click a timeline block), and annotate. The player is the review
    surface: while the user is reviewing, check your changes with stills and
    do not render the video.
 4. Render only when the user says the draft is ready or asks for the MP4.
@@ -95,8 +93,8 @@ The scene is a 1920×1080 page that defines:
 ## Annotations from the user
 
 The user marks frames in the player (A, drag a region or press Enter for the
-time only) and pastes one note, copied as they write it, or all their kept notes. Each
-note has the time and frame, the segment, the region, the scene's `inspect`
+time only) and writes a note. In the app's chat it arrives on its own;
+elsewhere the user pastes one note or all their kept notes. Each note has the time and frame, the segment, the region, the scene's `inspect`
 lines, the element under the region, and a screenshot path in the temp
 directory. Read the screenshot, find the code from the element and camera
 lines, fix it, then render a still at that time to confirm.
@@ -109,7 +107,7 @@ chat beside it that continues that session, if the scene has no chat yet
 chat works on the open scene:
 
 - The app is already playing the scene and reloads it when files change. Do
-  not run `scenemux serve` or `scenemux open`, or open a browser.
+  not run `scenemux open` or open a browser.
 - The `frame` tool renders the frame at `t`, or a region of it at 2x, and
   moves the user's player there. Use it instead of `scenemux stills` to look
   at your work.
