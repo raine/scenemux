@@ -67,6 +67,32 @@ pub fn crop(frame: Frame, r: Rect) -> Result<RgbaImage> {
     Ok(image::imageops::crop_imm(&img, x * k, y * k, w * k, h * k).to_image())
 }
 
+/// `img` scaled down with a Lanczos-3 filter so its longer edge is at most
+/// `max_edge` pixels, keeping its aspect ratio; a smaller image is returned
+/// as it is.
+pub fn fit(img: RgbaImage, max_edge: u32) -> Result<RgbaImage> {
+    use fast_image_resize::{
+        FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image,
+    };
+    let (w, h) = img.dimensions();
+    let long = w.max(h);
+    if max_edge == 0 || long <= max_edge {
+        return Ok(img);
+    }
+    let k = max_edge as f64 / long as f64;
+    let (nw, nh) = (
+        ((w as f64 * k).round() as u32).max(1),
+        ((h as f64 * k).round() as u32).max(1),
+    );
+    let src = Image::from_vec_u8(w, h, img.into_raw(), PixelType::U8x4)?;
+    let mut dst = Image::new(nw, nh, PixelType::U8x4);
+    let opts = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(FilterType::Lanczos3))
+        .use_alpha(false);
+    Resizer::new().resize(&src, &mut dst, &opts)?;
+    RgbaImage::from_raw(nw, nh, dst.into_vec()).context("resized buffer has the wrong size")
+}
+
 /// Outlines a region (a 5px rounded rectangle) or circles a point, in place.
 pub fn mark(img: &mut RgbaImage, r: Rect) -> Result<()> {
     use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
@@ -151,6 +177,16 @@ mod tests {
             height: h,
             rgba,
         }
+    }
+
+    #[test]
+    fn fit_caps_the_long_edge() {
+        let img = RgbaImage::new(2000, 500);
+        assert_eq!(fit(img, 1568).unwrap().dimensions(), (1568, 392));
+        let img = RgbaImage::new(400, 900);
+        assert_eq!(fit(img, 300).unwrap().dimensions(), (133, 300));
+        let img = RgbaImage::new(100, 50);
+        assert_eq!(fit(img, 1568).unwrap().dimensions(), (100, 50));
     }
 
     #[test]

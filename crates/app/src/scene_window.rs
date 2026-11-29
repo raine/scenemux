@@ -951,6 +951,7 @@ impl SceneWindow {
             t: note.t,
             region: note.region,
             out: note.shot.path.clone(),
+            max_edge: capture::max_edge_for(note.region),
         };
         let id = note.id.clone();
         let generation = note.generation;

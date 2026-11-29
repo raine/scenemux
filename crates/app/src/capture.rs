@@ -18,12 +18,24 @@ use crate::notes::js_number;
 /// Longest a screenshot may take; scenes that load slowly still fit.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The longest image edge Claude reads without scaling the image down
+/// itself; crops are capped at it so the model sees what was rendered.
+pub const MODEL_MAX_EDGE: u32 = 1568;
+
+/// The cap for a shot of `region`: 2x crops of a rectangle can exceed what
+/// the model reads, whole frames are 1x and are left alone.
+pub fn max_edge_for(region: Option<Region>) -> Option<u32> {
+    matches!(region, Some(Region::Rect { .. })).then_some(MODEL_MAX_EDGE)
+}
+
 pub struct Request {
     pub scene: PathBuf,
     pub root: PathBuf,
     pub t: f64,
     pub region: Option<Region>,
     pub out: PathBuf,
+    /// Caps the image's longer edge, in pixels.
+    pub max_edge: Option<u32>,
 }
 
 /// `shot`'s arguments: a rectangle is cropped at 2x, a point is circled on
@@ -42,6 +54,9 @@ pub fn args(r: &Request) -> Vec<String> {
             a.push("--crop".into());
         }
         None => {}
+    }
+    if let Some(edge) = r.max_edge {
+        a.extend(["--max-edge".into(), edge.to_string()]);
     }
     a.extend(["--root".into(), r.root.display().to_string()]);
     a
@@ -102,6 +117,7 @@ mod tests {
             t: 1.5,
             region,
             out: "/tmp/a.png".into(),
+            max_edge: None,
         }
     }
 

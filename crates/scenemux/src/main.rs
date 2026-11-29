@@ -62,6 +62,10 @@ enum Cmd {
         /// frame with it outlined
         #[arg(long)]
         crop: bool,
+        /// Scale the image down so its longer edge is at most this many
+        /// pixels
+        #[arg(long, value_name = "PX")]
+        max_edge: Option<u32>,
         #[command(flatten)]
         serve: ServeArgs,
     },
@@ -270,13 +274,20 @@ fn run(cmd: Cmd, cancel: &CancelToken) -> Result<()> {
             out,
             region: r,
             crop,
+            max_edge,
             serve,
         } => {
             let rect = region(&r)?;
             let scene = scene_arg(Some(&scene))?;
             let out = engine::scene::absolute(&out)?;
             let opts = render_options(serve);
-            let shot = engine::stills::Shot { t, out, rect, crop };
+            let shot = engine::stills::Shot {
+                t,
+                out,
+                rect,
+                crop,
+                max_edge,
+            };
             let f = engine::stills::shot(&backend()?, &scene, &shot, &opts, cancel)?;
             println!("{}", f.display());
         }

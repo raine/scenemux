@@ -98,6 +98,9 @@ pub struct Shot {
     /// Cut the region out at 2x instead of outlining it, so small text
     /// stays legible. A point is circled as usual.
     pub crop: bool,
+    /// Scale the image down so its longer edge is at most this many
+    /// pixels.
+    pub max_edge: Option<u32>,
 }
 
 /// One frame as a PNG: the 1920×1080 frame, with the shot's region marked
@@ -114,6 +117,7 @@ pub fn shot<B: Backend>(
         ref out,
         rect,
         crop,
+        max_edge,
     } = *shot;
     if !t.is_finite() {
         bail!("{t} isn't a time in seconds");
@@ -139,6 +143,10 @@ pub fn shot<B: Backend>(
             img
         }
         None => imaging::downscale(frame)?,
+    };
+    let img = match max_edge {
+        Some(edge) => imaging::fit(img, edge)?,
+        None => img,
     };
     imaging::write_png(&img, out)?;
     Ok(out.to_path_buf())

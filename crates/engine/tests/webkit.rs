@@ -484,6 +484,7 @@ fn shots(wk: &WebKit) {
         out: marked.clone(),
         rect: Some(rect),
         crop: false,
+        max_edge: None,
     };
     engine::stills::shot(wk, &fx.scene, &shot, &opts(&fx.root), &cancel).unwrap();
     let img = image::open(&marked).unwrap().to_rgba8();
@@ -496,11 +497,26 @@ fn shots(wk: &WebKit) {
         out: cropped.clone(),
         rect: Some(rect),
         crop: true,
+        max_edge: None,
     };
     engine::stills::shot(wk, &fx.scene, &shot, &opts(&fx.root), &cancel).unwrap();
     assert_eq!(
         image::open(&cropped).unwrap().to_rgba8().dimensions(),
         (600, 200)
+    );
+
+    let capped = fx.root.join("capped.png");
+    let shot = Shot {
+        t: 1.0,
+        out: capped.clone(),
+        rect: Some(rect),
+        crop: true,
+        max_edge: Some(300),
+    };
+    engine::stills::shot(wk, &fx.scene, &shot, &opts(&fx.root), &cancel).unwrap();
+    assert_eq!(
+        image::open(&capped).unwrap().to_rgba8().dimensions(),
+        (300, 100)
     );
 }
 
