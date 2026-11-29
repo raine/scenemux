@@ -1,0 +1,6 @@
+/* A stand-in for an app's stylesheet, linked from ../scene/scene.html. */
+@font-face { font-family: 'Fixture Pixel'; src: url(pixel.woff2) format('woff2'); }
+.panel { position: absolute; border-radius: 24px; background: #161b26; box-shadow: 0 0 0 1px #ffffff1a, 0 30px 80px #000000b0; }
+.title { font: 64px/1 'Fixture Pixel', monospace; color: #e8eaf0; letter-spacing: 4px; }
+.count { font: 160px/1 'Fixture Pixel', monospace; color: #5b9dff; }
+.badge { width: 120px; height: 120px; background: url(logo.svg) no-repeat center / contain; }

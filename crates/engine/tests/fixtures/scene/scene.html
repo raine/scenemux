@@ -1,0 +1,57 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Fixture</title>
+<!-- Engine test fixture: a sibling mock directory, a webfont, images and a
+     dark gradient. Golden frames in ../../goldens depend on it. -->
+<link rel="stylesheet" href="../mock/style.css">
+<style>
+  *, *::before, *::after { animation: none !important; transition: none !important; box-sizing: border-box; }
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #08090c; }
+  /* Dark and wide, so banding would show. */
+  #stage { position: relative; width: 1920px; height: 1080px; overflow: hidden;
+    background: radial-gradient(1600px 1100px at 30% 30%, #1d2230, #0f1219 60%, #08090c); }
+  #panel { left: 160px; top: 200px; width: 1100px; height: 560px; padding: 64px; }
+  #count { margin-top: 80px; }
+  #logo { position: absolute; right: 64px; top: 56px; width: 120px; height: 120px; }
+  #badge { position: absolute; left: 1380px; top: 320px; }
+  #bar { position: absolute; left: 160px; bottom: 120px; height: 12px; border-radius: 6px; background: #5b9dff; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="panel" id="panel">
+    <div class="title">SCENE FIXTURE</div>
+    <div class="count" id="count">0.00</div>
+    <img id="logo" src="../mock/logo.svg" alt="">
+  </div>
+  <div class="badge" id="badge"></div>
+  <div id="bar"></div>
+</div>
+<script>
+const DURATION = 2;
+const $ = (id) => document.getElementById(id);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = (x) => { x = clamp(x); return x < .5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2; };
+
+function seek(t) {
+  const p = clamp(t / DURATION);
+  $('count').textContent = t.toFixed(2);
+  $('panel').style.transform = `translateX(${ease(p) * 120}px)`;
+  $('badge').style.transform = `rotate(${p * 90}deg) scale(${1 + p})`;
+  $('logo').style.opacity = 0.4 + 0.6 * p;
+  $('bar').style.width = `${p * 1600}px`;
+}
+
+window.DURATION = DURATION;
+window.FPS = 30;
+window.SEGMENTS = [{ id: 'a', label: 'First', start: 0, end: 1 }, { id: 'b', label: 'Second', start: 1, end: 2 }];
+window.seek = seek;
+window.ready = document.fonts.ready
+  .then(() => Promise.all([...document.fonts].map((f) => f.load())))
+  .then(() => $('logo').decode())
+  .then(() => seek(0));
+</script>
+</body>
+</html>

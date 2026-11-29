@@ -26,3 +26,7 @@ objc2-core-graphics.workspace = true
 objc2-foundation.workspace = true
 objc2-web-kit.workspace = true
 
+# WebKit needs the process's main thread, which libtest doesn't give tests.
+[[test]]
+name = "webkit"
+harness = false
