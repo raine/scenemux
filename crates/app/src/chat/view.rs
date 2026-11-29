@@ -455,7 +455,13 @@ impl ChatPanel {
                     return;
                 }
                 match r {
-                    Ok(state) => this.state = Some(merge(this.state.take(), state)),
+                    // The model the last run reported is the old one; the
+                    // header shows the choice until a run reports again.
+                    Ok(state) => {
+                        let mut state = merge(this.state.take(), state);
+                        state.running = None;
+                        this.state = Some(state);
+                    }
                     Err(e) => this.problem = Some(format!("Couldn't switch the model: {}", e.message)),
                 }
                 cx.notify();
