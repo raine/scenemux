@@ -16,16 +16,25 @@ use engine::video::VideoOptions;
     name = "scenemux",
     version,
     about = "scenemux: HTML scenes rendered as video",
-    after_help = "The scene path defaults to scene.html. Output goes to out/ beside the scene.\n\
+    after_help = "Without a command, opens scene.html in the current directory in the app.\n\
+                  The scene path defaults to scene.html. Output goes to out/ beside the scene.\n\
                   Rendering uses WebKit and needs a macOS login session (the screen may be locked)."
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Cmd,
+    command: Option<Cmd>,
 }
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
+    /// Open a scene in the app, or bring its window forward
+    Open {
+        /// The scene (scene.html in the current directory)
+        scene: Option<PathBuf>,
+    },
+    /// Run the app in this process (what `open` launches)
+    #[command(hide = true)]
+    App,
     /// Start a scene from the template
     Init {
         /// Directory to put scene.html, storyboard.md and .gitignore in
@@ -49,6 +58,10 @@ enum Cmd {
         /// x y, or x y w h, in frame pixels
         #[arg(num_args = 0.., allow_negative_numbers = true, value_names = ["X", "Y", "W", "H"])]
         region: Vec<f64>,
+        /// Save only the region, at the render's 2x scale, instead of the
+        /// frame with it outlined
+        #[arg(long)]
+        crop: bool,
         #[command(flatten)]
         serve: ServeArgs,
     },
@@ -156,11 +169,25 @@ fn serve(args: &[String]) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Hands a scene to the app (launching it if needed). Without a scene, the
+/// current directory's scene.html when there is one; otherwise the app comes
+/// forward and asks for a scene if no window is open.
+fn open(scene: Option<PathBuf>) -> Result<()> {
+    let scene = match scene {
+        Some(s) => Some(engine::scene::scene_arg(Some(&s))?),
+        None => engine::scene::scene_arg(None).ok(),
+    };
+    app::open(scene)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Cmd::Serve { rest } = &cli.command {
-        return serve(rest);
-    }
+    let command = match cli.command {
+        Some(Cmd::Serve { rest }) => return serve(&rest),
+        Some(Cmd::App) => return app::run_app(),
+        None => Cmd::Open { scene: None },
+        Some(c) => c,
+    };
     let cancel = CancelToken::new();
     {
         let cancel = cancel.clone();
@@ -172,7 +199,7 @@ fn main() -> ExitCode {
             cancel.cancel();
         });
     }
-    match run(cli.command, &cancel) {
+    match run(command, &cancel) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.downcast_ref::<Cancelled>().is_some() => {
             eprintln!("scenemux: cancelled");
@@ -213,6 +240,7 @@ fn backend() -> Result<engine::webkit::WebKit> {
 fn run(cmd: Cmd, cancel: &CancelToken) -> Result<()> {
     use engine::scene::scene_arg;
     match cmd {
+        Cmd::Open { scene } => open(scene)?,
         Cmd::Init { dir } => {
             let dir = engine::scene::absolute(&dir.unwrap_or_else(|| PathBuf::from(".")))?;
             for f in engine::init::init(&dir)? {
@@ -241,18 +269,14 @@ fn run(cmd: Cmd, cancel: &CancelToken) -> Result<()> {
             t,
             out,
             region: r,
+            crop,
             serve,
         } => {
             let rect = region(&r)?;
             let scene = scene_arg(Some(&scene))?;
             let out = engine::scene::absolute(&out)?;
             let opts = render_options(serve);
-            let shot = engine::stills::Shot {
-                t,
-                out,
-                rect,
-                crop: false,
-            };
+            let shot = engine::stills::Shot { t, out, rect, crop };
             let f = engine::stills::shot(&backend()?, &scene, &shot, &opts, cancel)?;
             println!("{}", f.display());
         }
@@ -304,7 +328,7 @@ fn run(cmd: Cmd, cancel: &CancelToken) -> Result<()> {
                 built.bytes as f64 / 1e6
             );
         }
-        Cmd::Serve { .. } => unreachable!("main runs serve"),
+        Cmd::Serve { .. } | Cmd::App => unreachable!("main runs these"),
     }
     Ok(())
 }
@@ -318,6 +342,7 @@ mod tests {
         Cli::try_parse_from(std::iter::once("scenemux").chain(args.iter().copied()))
             .unwrap()
             .command
+            .unwrap()
     }
 
     #[test]
@@ -422,6 +447,12 @@ mod tests {
             panic!()
         };
         assert_eq!(region(&r).unwrap(), None);
+        let Cmd::Shot { crop, .. } =
+            parse(&["shot", "s.html", "1", "x.png", "5", "6", "7", "8", "--crop"])
+        else {
+            panic!()
+        };
+        assert!(crop);
         assert!(region(&[1.0, 2.0, 3.0]).is_err());
     }
 
@@ -444,6 +475,22 @@ mod tests {
             panic!()
         };
         assert!(!b.viewer && !b.subset && b.scene.is_none());
+    }
+
+    #[test]
+    fn open_and_no_command() {
+        let Cmd::Open { scene } = parse(&["open", "a/s.html"]) else {
+            panic!()
+        };
+        assert_eq!(scene, Some(PathBuf::from("a/s.html")));
+        assert!(matches!(parse(&["open"]), Cmd::Open { scene: None }));
+        assert!(matches!(parse(&["app"]), Cmd::App));
+        assert!(
+            Cli::try_parse_from(["scenemux"])
+                .unwrap()
+                .command
+                .is_none()
+        );
     }
 
     #[test]
