@@ -1,0 +1,275 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>scenemux</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #050608; }
+  iframe, #anno { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; border: 0;
+    transform-origin: 0 0; pointer-events: none; }
+  iframe { background: #000; }
+  /* The frame's edge in screen pixels, so it stays visible at any scale. */
+  #edge { position: absolute; pointer-events: none; display: none;
+    box-shadow: 0 0 0 1px #ffffff59, 0 0 0 4px #00000080, 0 16px 60px #000000cc; }
+  #anno.drawing { background: #5b9dff0d; box-shadow: inset 0 0 0 3px #5b9dff; }
+  #anno.hidden { display: none; }
+  .mark { position: absolute; box-sizing: border-box; border: 4px solid #ff2d6f; border-radius: 6px; }
+  .mark.pt { width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; }
+  .mark.live { border-style: dashed; }
+  .mark b { position: absolute; left: -4px; top: -40px; padding: 2px 10px; border-radius: 6px; background: #ff2d6f;
+    color: #fff; font: 600 22px system-ui; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="edge"></div>
+<div id="anno"></div>
+<script src="clock.js"></script>
+<script>
+// The page inside the app's webview. It owns the scene iframes, the
+// playback clock and the annotation marks; the app drives it through
+// window.host and hears back through webkit.messageHandlers.scenemux.
+//
+// Every load is a generation (the app numbers them). A load goes into a
+// hidden iframe beside the shown one, waits for the scene's ready, seeks to
+// the held time and only then replaces it, in one task, so the view never
+// blanks; a newer load supersedes one still loading, and a failed load
+// leaves the shown scene alone.
+const $ = (id) => document.getElementById(id);
+const post = (msg) => webkit.messageHandlers.scenemux.postMessage(JSON.stringify(msg));
+// How often the time is reported while playing; the app extrapolates between.
+const POST_MS = 100;
+
+let pad = 16;
+let frame = null, loading = null, latest = 0, gen = 0;
+let scene = null; // { seek, duration, segments, win }
+let FPS = 60;
+let t = 0, speed = 1, playing = false, loopId = null, cmd = 0;
+let drawnF = -1, lastSeekErr = null;
+const clock = createClock();
+
+// ---------- Fit ----------
+let transform = '';
+function fit() {
+  const w = innerWidth, h = innerHeight;
+  const k = Math.max(0, Math.min((w - 2 * pad) / 1920, (h - 2 * pad) / 1080));
+  const ox = (w - 1920 * k) / 2, oy = (h - 1080 * k) / 2;
+  transform = `translate(${ox}px, ${oy}px) scale(${k})`;
+  for (const f of document.querySelectorAll('iframe')) f.style.transform = transform;
+  $('anno').style.transform = transform;
+  Object.assign($('edge').style, { left: `${ox}px`, top: `${oy}px`, width: `${1920 * k}px`, height: `${1080 * k}px`, display: scene ? 'block' : 'none' });
+}
+addEventListener('resize', fit);
+
+// ---------- Drawing ----------
+const range = () => {
+  const seg = loopId != null && scene?.segments.find((s) => s.id === loopId);
+  return seg ? [seg.start, seg.end] : [0, scene?.duration ?? 0];
+};
+// The line of the first stack frame in the scene, from a WebKit stack.
+function where(stack) {
+  for (const l of String(stack ?? '').split('\n')) {
+    const m = /@(.*):(\d+):(\d+)$/.exec(l.trim());
+    if (m && !m[1].includes('/__scenemux/control/')) return { source: m[1], line: +m[2], col: +m[3] };
+  }
+  return {};
+}
+// Draws the frame at t when it differs from the one shown: the scene has FPS
+// distinct frames a second whatever the display's refresh rate.
+function draw(force = false) {
+  if (!scene) return;
+  const f = Math.round(t * FPS);
+  if (f === drawnF && !force) return;
+  drawnF = f;
+  try { scene.seek(f / FPS); lastSeekErr = null; }
+  catch (e) {
+    // One report per distinct failure, not one per frame.
+    const key = String(e?.message ?? e);
+    if (key !== lastSeekErr) {
+      lastSeekErr = key;
+      post({ type: 'error', kind: 'seek', message: key, ...where(e?.stack), t: f / FPS, gen });
+    }
+  }
+  if (marks.notes.length) renderMarks();
+}
+const postState = () => post({ type: 'state', gen, cmd, t, frame: Math.round(t * FPS), playing, speed, loop: loopId });
+
+// ---------- Playback ----------
+let ticking = false, lastPost = 0;
+function tick(now) {
+  if (!playing || !scene) { ticking = false; return; }
+  const [a, b] = range();
+  t = clock.advance(now);
+  if (t >= b) { t = a + ((t - a) % (b - a || 1)); clock.reset(t); }
+  draw();
+  if (now - lastPost >= POST_MS) { lastPost = now; postState(); }
+  requestAnimationFrame(tick);
+}
+function startLoop() {
+  if (ticking) return;
+  ticking = true;
+  clock.reset(t, speed);
+  requestAnimationFrame(tick);
+}
+function clampT() {
+  const [a, b] = range();
+  t = Math.min(b, Math.max(a, t));
+}
+
+// ---------- Loading ----------
+function load(g, url, timeoutMs) {
+  latest = g;
+  const next = document.createElement('iframe');
+  next.dataset.gen = g;
+  next.style.visibility = 'hidden';
+  next.style.transform = transform;
+  loading?.remove();
+  loading = next;
+  document.body.insertBefore(next, $('anno'));
+  next.timer = setTimeout(() => fail(next, g, new Error(`the scene wasn't ready after ${timeoutMs / 1000} s`)), timeoutMs);
+  next.addEventListener('load', () => mount(next, g), { once: true });
+  next.src = url;
+}
+function fail(next, g, e) {
+  clearTimeout(next.timer);
+  if (loading !== next) return;
+  next.remove();
+  loading = null;
+  if (latest === g) post({ type: 'load-error', gen: g, message: String(e?.message ?? e), ...where(e?.stack), t });
+}
+async function mount(next, g) {
+  const w = next.contentWindow;
+  // Scenes can opt into cheaper rendering that only suits live preview.
+  try { w.document.documentElement.dataset.scenemux = 'preview'; } catch {}
+  try {
+    await w.ready;
+    if (typeof w.seek !== 'function' || !(w.DURATION > 0)) throw new Error('the scene must define window.seek(t) and window.DURATION');
+  } catch (e) { return fail(next, g, e); }
+  clearTimeout(next.timer);
+  if (loading !== next || latest !== g) return;
+  const segments = (Array.isArray(w.SEGMENTS) ? w.SEGMENTS : []).filter((s) => s && Number.isFinite(+s.start) && Number.isFinite(+s.end))
+    .map((s) => ({ id: String(s.id ?? ''), label: s.label == null ? null : String(s.label), start: +s.start, end: +s.end }));
+  scene = { seek: w.seek, duration: +w.DURATION, segments, win: w };
+  FPS = Number(w.FPS) > 0 ? Number(w.FPS) : 60;
+  if (loopId != null && !segments.some((s) => s.id === loopId)) loopId = null;
+  clampT();
+  drawnF = -1;
+  draw(true);
+  // Swap in the same task as the seek, so the next paint shows the new
+  // scene at the held frame.
+  if (frame && frame !== next) frame.remove();
+  next.style.visibility = '';
+  frame = next; loading = null; gen = g;
+  fit();
+  renderMarks();
+  post({ type: 'ready', gen: g, duration: scene.duration, fps: FPS, segments, title: w.document.title ?? '' });
+  postState();
+  if (playing) { if (ticking) clock.reset(t); else startLoop(); }
+}
+
+// ---------- Marks ----------
+// What the app wants drawn: kept notes (shown on their frame), the hovered
+// note, the region being drawn and the pending one.
+let marks = { notes: [], hover: null, live: null, pending: null, drawing: false };
+function markHtml(r, label, cls = '') {
+  if (!r) return '';
+  const b = label ? `<b>${label}</b>` : '';
+  return r.w || r.h
+    ? `<div class="mark ${cls}" style="left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px">${b}</div>`
+    : `<div class="mark pt ${cls}" style="left:${r.x}px;top:${r.y}px">${b}</div>`;
+}
+let marksHtml = '';
+function renderMarks() {
+  const f = Math.round(t * FPS);
+  let html = '';
+  if (!marks.drawing) for (const n of marks.notes) if (Math.round(n.t * FPS) === f || n.id === marks.hover) html += markHtml(n.rect, n.label);
+  if (marks.live) html += markHtml(marks.live, '', 'live');
+  if (marks.pending) html += markHtml(marks.pending.rect, marks.pending.label);
+  if (html !== marksHtml) { marksHtml = html; $('anno').innerHTML = html; }
+  $('anno').classList.toggle('drawing', !!marks.drawing);
+}
+
+// ---------- Inspecting ----------
+// The topmost visible element under the region's centre, as a short selector
+// path and its text. Empty layers (overlay and camera containers that paint
+// nothing themselves), anything spanning the whole frame, and anything under
+// [data-inspect-ignore] are looked past.
+function elementAt({ x, y, w, h }) {
+  const doc = frame.contentDocument, win = frame.contentWindow;
+  // Overlays often ignore the pointer, so hit-test with that switched off.
+  const probe = doc.head.appendChild(doc.createElement('style'));
+  probe.textContent = '* { pointer-events: auto !important; }';
+  const shown = (e) => { for (let n = e; n; n = n.parentElement) { const st = win.getComputedStyle(n); if (st.opacity === '0' || st.visibility === 'hidden') return false; } return true; };
+  const full = (e) => { const r = e.getBoundingClientRect(); return r.width >= 1900 && r.height >= 1060; };
+  const paints = (e) => {
+    if (/^(img|canvas|video|input|textarea|path|rect|circle|ellipse|line|polyline|polygon|text|image|use)$/i.test(e.tagName)) return true;
+    if ([...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) return true;
+    const st = win.getComputedStyle(e);
+    return st.backgroundImage !== 'none' || !/rgba\(.*, 0\)|transparent/.test(st.backgroundColor) || parseFloat(st.borderTopWidth) > 0 || st.boxShadow !== 'none';
+  };
+  let at;
+  try { at = doc.elementsFromPoint(x + w / 2, y + h / 2).find((e) => !e.closest('[data-inspect-ignore]') && !full(e) && shown(e) && paints(e)); }
+  finally { probe.remove(); }
+  if (!at) return 'none';
+  const parts = [];
+  for (let n = at; n && n !== doc.body && parts.length < 4; n = n.parentElement) {
+    parts.unshift(n.tagName.toLowerCase() + (n.id ? `#${n.id}` : '') + [...n.classList].slice(0, 2).map((c) => `.${c}`).join(''));
+    if (n.id) break;
+  }
+  const text = (at.textContent ?? '').replace(/\s+/g, ' ').trim();
+  return parts.join(' > ') + (text ? ` "${text.length > 70 ? text.slice(0, 70) + '…' : text}"` : '');
+}
+
+// ---------- API for the app ----------
+window.host = {
+  get t() { return t; },
+  // Tags the commands that follow with the app's command number, which the
+  // page reports back with its state.
+  c(n) { cmd = n; return this; },
+  init(o) {
+    pad = o.pad ?? pad;
+    t = Math.max(0, Number(o.t) || 0);
+    speed = Number(o.speed) || 1;
+    loopId = o.loop ?? null;
+    fit();
+  },
+  load(g, url, timeoutMs) { load(g, url, timeoutMs); },
+  play() { if (scene) { playing = true; startLoop(); } postState(); },
+  pause() { playing = false; postState(); },
+  seek(x) {
+    t = Number(x) || 0;
+    clampT();
+    clock.reset(t);
+    draw(true);
+    postState();
+  },
+  step(frames) {
+    playing = false;
+    t = (Math.round(t * FPS) + frames) / FPS;
+    clampT();
+    draw(true);
+    postState();
+  },
+  setSpeed(s) { speed = s; clock.reset(t, s); postState(); },
+  setLoop(id) {
+    loopId = id;
+    if (loopId != null && scene && !scene.segments.some((s) => s.id === loopId)) loopId = null;
+    clock.reset(t);
+    postState();
+  },
+  marks(m) { marks = { ...marks, ...m }; renderMarks(); },
+  hideMarks(hide) { $('anno').classList.toggle('hidden', !!hide); },
+  inspect(id, rect) {
+    let lines = [], element = null;
+    try { lines = (scene?.win.inspect?.(rect) ?? []).map(String); }
+    catch (e) { post({ type: 'error', kind: 'inspect', message: String(e?.message ?? e), ...where(e?.stack), t, gen }); }
+    try { if (rect && frame) element = elementAt(rect); } catch {}
+    post({ type: 'inspect', id, gen, lines, element });
+  },
+  state() { postState(); },
+};
+
+fit();
+post({ type: 'hello' });
+</script>
+</body>
+</html>

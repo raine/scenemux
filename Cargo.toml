@@ -9,8 +9,20 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+# gpui is pinned to one Zed commit and has no stable API. To bump it, set the
+# same new rev on both entries, match rust-toolchain.toml to Zed's at that rev,
+# mirror Zed's [patch.crates-io] entries for crates in our platform graphs
+# (`cargo tree --target aarch64-apple-darwin -i <crate>`), then run
+# `cargo update -p gpui -p gpui_platform` and fix API changes.
 [workspace.dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc659fcc06453e6358843dfe216", default-features = false }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc659fcc06453e6358843dfe216", default-features = false }
+app = { path = "crates/app" }
 engine = { path = "crates/engine" }
+async-channel = "2.5"
+notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
+raw-window-handle = "0.6.2"
+unicode-segmentation = "1.12"
 anyhow = "1"
 base64 = "0.22"
 block2 = "0.6"
@@ -30,6 +42,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+# Mirrors Zed's root [patch.crates-io] at the pinned rev for crates in the
+# gpui graph; git dependents don't inherit Zed's patches.
+[patch.crates-io]
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
+async-task = { git = "https://github.com/zed-industries/async-task.git", rev = "015845a19fc31752c02367567d3b8900a406f9da" }
 
 # Frame readback, resizing and PNG compression are unusably slow
 # unoptimised (a 4K Lanczos downscale takes seconds), and tests render real

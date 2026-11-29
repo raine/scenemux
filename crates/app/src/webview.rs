@@ -1,0 +1,195 @@
+//! A WKWebView inside a GPUI window.
+//!
+//! The webview sits in a full-size, flipped container added to GPUI's
+//! NSView, so its frame is set in the same top-left coordinates GPUI lays
+//! out in. The container answers `hitTest:` with nil and never becomes first
+//! responder, so clicks, drags, scrolls and keys over the scene all reach
+//! GPUI. A subview composites above GPUI's Metal layer: GPUI can't draw over
+//! the webview's rectangle.
+
+use std::cell::Cell;
+
+use async_channel::Sender;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
+use objc2_foundation::{NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
+use objc2_web_kit::{
+    WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
+    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+/// The message the webview's handler sends when its WebContent process
+/// dies, in the same channel as the page's own messages.
+pub const CRASHED: &str = r#"{"type":"crashed"}"#;
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScenemuxPassthroughView"]
+    struct Passthrough;
+
+    impl Passthrough {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut AnyObject {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+pub struct HandlerIvars {
+    tx: Sender<String>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "ScenemuxHostHandler"]
+    #[ivars = HandlerIvars]
+    struct Handler;
+
+    unsafe impl NSObjectProtocol for Handler {}
+
+    unsafe impl WKScriptMessageHandler for Handler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            let body = unsafe { message.body() };
+            if let Ok(s) = body.downcast::<NSString>() {
+                let _ = self.ivars().tx.try_send(s.to_string());
+            }
+        }
+    }
+
+    unsafe impl WKNavigationDelegate for Handler {
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn did_terminate(&self, _web_view: &WKWebView) {
+            let _ = self.ivars().tx.try_send(CRASHED.to_string());
+        }
+    }
+);
+
+impl Handler {
+    fn new(mtm: MainThreadMarker, tx: Sender<String>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(HandlerIvars { tx });
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+pub struct WebView {
+    container: Retained<Passthrough>,
+    view: Retained<WKWebView>,
+    _handler: Retained<Handler>,
+    frame: Cell<Option<(f64, f64, f64, f64)>>,
+}
+
+fn gpui_view(window: &gpui::Window) -> Option<Retained<NSView>> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return None;
+    };
+    // SAFETY: gpui's AppKit handle is its live content NSView, used on the
+    // main thread.
+    unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }
+}
+
+impl WebView {
+    /// Adds a webview loading `url` to the window; the page's messages (and
+    /// [`CRASHED`]) go to `tx`. `user_script` runs at document start in
+    /// every frame.
+    pub fn new(
+        window: &gpui::Window,
+        url: &str,
+        user_script: &str,
+        tx: Sender<String>,
+    ) -> anyhow::Result<Self> {
+        let mtm = MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("not on the main thread"))?;
+        let parent = gpui_view(window).ok_or_else(|| anyhow::anyhow!("the window has no AppKit view"))?;
+        unsafe {
+            let container: Retained<Passthrough> =
+                msg_send![Passthrough::alloc(mtm), initWithFrame: parent.bounds()];
+            container.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            parent.addSubview(&container);
+
+            let config = WKWebViewConfiguration::new(mtm);
+            let ucc = config.userContentController();
+            let handler = Handler::new(mtm, tx);
+            ucc.addScriptMessageHandler_name(
+                ProtocolObject::from_ref(&*handler),
+                &NSString::from_str("scenemux"),
+            );
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(user_script),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+            );
+            ucc.addUserScript(&script);
+
+            let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(16., 9.));
+            let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect, &config);
+            // Safari's Web Inspector can attach to the scene.
+            view.setInspectable(true);
+            view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*handler)));
+            // No white flash before the host page's first paint.
+            let no = NSNumber::new_bool(false);
+            let _: () = msg_send![&*view, setValue: &*no, forKey: &*NSString::from_str("drawsBackground")];
+            container.addSubview(&view);
+
+            let url = NSURL::URLWithString(&NSString::from_str(url))
+                .ok_or_else(|| anyhow::anyhow!("bad URL {url}"))?;
+            view.loadRequest(&NSURLRequest::requestWithURL(&url));
+            Ok(WebView {
+                container,
+                view,
+                _handler: handler,
+                frame: Cell::new(None),
+            })
+        }
+    }
+
+    /// Moves the webview to `(x, y, w, h)` in window points.
+    pub fn set_frame(&self, f: (f64, f64, f64, f64)) {
+        if self.frame.get() == Some(f) {
+            return;
+        }
+        self.frame.set(Some(f));
+        let rect = NSRect::new(NSPoint::new(f.0, f.1), NSSize::new(f.2, f.3));
+        self.view.setFrame(rect);
+    }
+
+    /// Runs `js` in the host page, without waiting for a result.
+    pub fn eval(&self, js: &str) {
+        unsafe {
+            self.view
+                .evaluateJavaScript_completionHandler(&NSString::from_str(js), None)
+        };
+    }
+
+    pub fn set_hidden(&self, hidden: bool) {
+        self.view.setHidden(hidden);
+    }
+}
+
+impl Drop for WebView {
+    fn drop(&mut self) {
+        unsafe {
+            self.view.stopLoading();
+        }
+        self.view.removeFromSuperview();
+        self.container.removeFromSuperview();
+    }
+}
