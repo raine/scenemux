@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Errors</title>
+<style>
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #1a1220; color: #fff;
+    font: 600 80px system-ui; }
+  #n { position: absolute; left: 120px; top: 400px; }
+</style>
+</head>
+<body>
+<div id="n"></div>
+<img src="assets/missing.png" />
+<script>
+// Each failure the host page has to capture, on a known line.
+console.error('scene: console.error at load');
+setTimeout(() => { throw new Error('scene: thrown from a timer'); }, 300);
+let rejected = false;
+function seek(t) {
+  document.getElementById('n').textContent = `t = ${t.toFixed(2)}`;
+  if (t >= 2 && t < 2.5) throw new Error('scene: seek throws between 2 and 2.5');
+  if (t >= 3 && !rejected) { rejected = true; Promise.reject(new Error('scene: unhandled rejection at t >= 3')); }
+}
+window.DURATION = 5;
+window.FPS = 60;
+window.seek = seek;
+window.ready = Promise.resolve().then(() => seek(0));
+</script>
+</body>
+</html>

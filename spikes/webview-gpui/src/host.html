@@ -1,0 +1,260 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>scenemux host</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #050608; }
+  iframe, #anno { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; border: 0;
+    transform-origin: 0 0; pointer-events: none; }
+  iframe { background: #000; }
+  .mark { position: absolute; box-sizing: border-box; border: 4px solid #ff2d6f; border-radius: 6px; }
+  .mark.live { border-style: dashed; }
+  .mark b { position: absolute; left: -4px; top: -40px; padding: 2px 10px; border-radius: 6px; background: #ff2d6f;
+    color: #fff; font: 600 22px system-ui; }
+</style>
+</head>
+<body>
+<iframe id="frame"></iframe>
+<div id="anno"></div>
+<script>
+// Host page: the webview shows only this. It owns the scene iframes, the
+// playback clock and the annotation marks; Rust drives it through
+// window.host and hears back through webkit.messageHandlers.scenemux.
+const params = new URLSearchParams(location.search);
+const SCENE = params.get('scene') ?? 'scene.html';
+const $ = (id) => document.getElementById(id);
+const epoch = (ts = performance.now()) => performance.timeOrigin + ts;
+const post = (msg) => webkit.messageHandlers.scenemux.postMessage(JSON.stringify(msg));
+
+let frame = $('frame');
+let scene = null;
+let FPS = 60, t = Number(params.get('t') ?? 0), speed = 1, playing = false, loop = null;
+let drawnF = -1, gen = 0, loading = null, reloadStart = 0;
+let postEvery = 16, lastPost = 0;
+let marks = [];
+
+// ---------- Fit ----------
+let fitted = {};
+function fit() {
+  const w = innerWidth, h = innerHeight;
+  const k = Math.min(w / 1920, h / 1080);
+  const ox = (w - 1920 * k) / 2, oy = (h - 1080 * k) / 2;
+  const tr = `translate(${ox}px, ${oy}px) scale(${k})`;
+  for (const f of document.querySelectorAll('iframe')) f.style.transform = tr;
+  $('anno').style.transform = tr;
+  fitted = { w, h, k, ox, oy, dpr: devicePixelRatio };
+}
+addEventListener('resize', () => { fit(); post({ type: 'layout', ...fitted }); });
+fit();
+
+// ---------- Drawing ----------
+const seekCost = [];
+// Line of the first stack frame in the scene, from a WebKit stack.
+function where(stack) {
+  for (const l of String(stack ?? '').split('\n')) {
+    const m = /@(.*):(\d+):(\d+)$/.exec(l.trim());
+    if (m && !m[1].includes('__host')) return { source: m[1], line: +m[2], col: +m[3] };
+  }
+  return {};
+}
+let lastSeekErr = null;
+function draw(force = false) {
+  if (!scene) return;
+  const f = Math.round(t * FPS);
+  if (f === drawnF && !force) return;
+  drawnF = f;
+  const s = performance.now();
+  try { scene.seek(f / FPS); lastSeekErr = null; }
+  catch (e) {
+    // One report per distinct failure, not one per frame.
+    const key = `${e?.message}`;
+    if (key !== lastSeekErr) {
+      lastSeekErr = key;
+      post({ type: 'error', kind: 'seek', message: String(e?.message ?? e), stack: String(e?.stack ?? ''), ...where(e?.stack), t: f / FPS, gen });
+    }
+  }
+  seekCost.push(performance.now() - s);
+}
+
+const range = () => loop ?? [0, scene?.duration ?? 0];
+
+// ---------- Clock ----------
+let last = null, ticking = false;
+let clockMode = 'snap', intervals = [], anchorNow = 0, anchorT = 0;
+function tick(now) {
+  sample(now);
+  if (!playing || !scene) { ticking = false; last = null; maybeKeepSampling(); return; }
+  const [a, b] = range();
+  if (last != null) {
+    const raw = now - last;
+    if (clockMode === 'snap') {
+      // WebKit's rAF time is the callback time, not the vsync time, so it
+      // jitters by a few ms. Advance by whole refresh periods instead, and
+      // fall back to the wall clock if the two drift apart.
+      // performance.now() is 1 ms-quantised in WebKit, so a median would
+      // read 17 ms for a 16.67 ms refresh; average the on-time intervals.
+      intervals.push(raw); if (intervals.length > 120) intervals.shift();
+      const med = q(intervals, 0.5), ok = intervals.filter((x) => x < med * 1.5);
+      const period = ok.reduce((a, b) => a + b, 0) / ok.length;
+      t += (Math.max(1, Math.round(raw / period)) * period / 1000) * speed;
+      const wall = anchorT + ((now - anchorNow) / 1000) * speed;
+      if (Math.abs(t - wall) > 1.5 * period / 1000) { t = wall; }
+    } else t += (raw / 1000) * speed;
+  } else { anchorNow = now; anchorT = t; }
+  last = now;
+  if (t >= b) { t = a + ((t - a) % (b - a || 1)); anchorNow = now; anchorT = t; }
+  draw();
+  if (trace) { trace.push([r2(now), r2(performance.now()), r2(t * FPS), drawnF]); if (trace.length >= 40) { post({ type: 'trace', rows: trace }); trace = null; } }
+  if (now - lastPost >= postEvery - 1) { lastPost = now; postT(); }
+  requestAnimationFrame(tick);
+}
+function startLoop() { if (ticking) return; ticking = true; last = null; requestAnimationFrame(tick); }
+const postT = () => post({ type: 't', t, frame: Math.round(t * FPS), playing, speed, at: epoch() });
+
+// ---------- Benchmarks ----------
+// Samples which scene frame each display refresh shows.
+let bench = null, trace = null;
+function sample(now) {
+  if (!bench) return;
+  bench.samples.push([now, drawnF]);
+  if (now - bench.start >= bench.ms) finishBench();
+}
+function maybeKeepSampling() { if (bench) requestAnimationFrame(sampleLoop); }
+function sampleLoop(now) { if (!bench || ticking) return; sample(now); if (bench) requestAnimationFrame(sampleLoop); }
+function startBench(ms, label) {
+  bench = { ms, label, start: performance.now(), samples: [], arrivals: [] };
+  seekCost.length = 0;
+  if (!ticking) requestAnimationFrame(sampleLoop);
+}
+const q = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(p * s.length))] : 0; };
+const r2 = (x) => Math.round(x * 100) / 100;
+function finishBench() {
+  const b = bench; bench = null;
+  const iv = []; for (let i = 1; i < b.samples.length; i++) iv.push(b.samples[i][0] - b.samples[i - 1][0]);
+  const med = q(iv, 0.5);
+  // Runs of the same scene frame: how long each frame stayed on screen.
+  const runs = []; let start = b.samples[0], skipped = 0, backwards = 0;
+  for (let i = 1; i < b.samples.length; i++) {
+    const [ts, f] = b.samples[i];
+    if (f !== start[1]) {
+      runs.push(ts - start[0]);
+      const d = f - start[1];
+      if (d > 1) skipped += d - 1; else if (d < 0) backwards++;
+      start = b.samples[i];
+    }
+  }
+  const frameMs = 1000 / FPS;
+  const inner = runs.slice(1);
+  post({ type: 'bench', label: b.label, fps: FPS, ms: b.ms,
+    refreshes: b.samples.length, refreshHz: r2(1000 / med), refreshP50: r2(med), refreshP99: r2(q(iv, 0.99)), refreshMax: r2(Math.max(...iv)),
+    lateRefreshes: iv.filter((x) => x > med * 1.5).length,
+    frameRuns: runs.length, distinctFrames: new Set(b.samples.map((s) => s[1])).size,
+    expectedFrames: Math.round(b.ms / frameMs * speed),
+    skippedFrames: skipped, wrapsOrBackwards: backwards,
+    heldLong: inner.filter((x) => x > frameMs * 1.5).length,
+    runP50: r2(q(inner, 0.5)), runP99: r2(q(inner, 0.99)), runMax: r2(Math.max(0, ...inner)),
+    seekCostP50: r2(q(seekCost, 0.5)), seekCostP99: r2(q(seekCost, 0.99)),
+    arrivalP50: r2(q(b.arrivals, 0.5)), arrivalP99: r2(q(b.arrivals, 0.99)), arrivalMax: r2(Math.max(0, ...b.arrivals)) });
+}
+
+// ---------- Scene loading ----------
+// Reloads load into a hidden iframe stacked on the current one, wait for
+// ready, seek to the held frame, then swap in one task.
+function load() {
+  gen++;
+  reloadStart = performance.now();
+  const next = document.createElement('iframe');
+  next.dataset.gen = gen;
+  next.style.visibility = 'hidden';
+  next.style.transform = frame.style.transform;
+  loading?.remove();
+  loading = next;
+  frame.after(next);
+  next.addEventListener('load', () => mount(next));
+  next.src = `${SCENE}${SCENE.includes('?') ? '&' : '?'}v=${Date.now()}`;
+}
+const timeout = (ms) => new Promise((_, rej) => setTimeout(() => rej(new Error(`scene not ready after ${ms} ms`)), ms));
+async function mount(next) {
+  const w = next.contentWindow, g = +next.dataset.gen;
+  try { w.document.documentElement.dataset.scenemux = 'preview'; } catch {}
+  try {
+    await Promise.race([w.ready, timeout(5000)]);
+    if (typeof w.seek !== 'function' || !(w.DURATION > 0)) throw new Error('the scene must define window.seek(t) and window.DURATION');
+    if (loading !== next) return;
+    const readyMs = performance.now() - reloadStart;
+    scene = { seek: w.seek, duration: w.DURATION, segments: w.SEGMENTS ?? [] };
+    FPS = w.FPS ?? 60;
+    drawnF = -1;
+    draw(true);
+    // Swap in the same task as the seek, so the next paint shows the new
+    // scene at the held frame.
+    if (frame !== next) frame.remove();
+    next.id = 'frame'; next.style.visibility = '';
+    frame = next; loading = null;
+    fit();
+    const swapMs = performance.now() - reloadStart;
+    post({ type: 'ready', gen: g, duration: scene.duration, fps: FPS, segments: scene.segments, title: w.document.title, readyMs: r2(readyMs), swapMs: r2(swapMs), t });
+    requestAnimationFrame(() => requestAnimationFrame(() => post({ type: 'swapped', gen: g, paintedMs: r2(performance.now() - reloadStart) })));
+    if (playing) startLoop();
+  } catch (e) {
+    if (loading === next) { next.remove(); loading = null; }
+    post({ type: 'error', kind: 'load', message: String(e?.message ?? e), stack: String(e?.stack ?? ''), t, gen: g });
+  }
+}
+
+// ---------- Marks ----------
+function renderMarks() {
+  $('anno').innerHTML = marks.map((m, i) => `<div class="mark${m.live ? ' live' : ''}" style="left:${m.x}px;top:${m.y}px;width:${m.w}px;height:${m.h}px">${m.live ? '' : `<b>${i + 1}</b>`}</div>`).join('');
+  // Where they landed, in viewport px, so Rust can check its mapping.
+  const rects = [...$('anno').children].map((e) => { const r = e.getBoundingClientRect(); return { x: r2(r.left), y: r2(r.top), w: r2(r.width), h: r2(r.height) }; });
+  post({ type: 'marks', rects, fit: fitted });
+}
+
+// ---------- API for Rust ----------
+window.host = {
+  get t() { return t; },
+  play() { if (!scene) return; playing = true; startLoop(); postT(); },
+  pause() { playing = false; postT(); },
+  toggle() { playing ? this.pause() : this.play(); },
+  seek(x, id, sent) {
+    const recv = epoch();
+    const [a, b] = range();
+    t = Math.min(b, Math.max(a, x));
+    draw(true);
+    const applied = epoch();
+    postT();
+    if (id != null) requestAnimationFrame(() => {
+      const raf1 = epoch();
+      requestAnimationFrame(() => post({ type: 'seeked', id, sent, recv, applied, raf1, raf2: epoch() }));
+    });
+  },
+  step(frames) { playing = false; this.seek(Math.round(t * FPS + frames) / FPS); },
+  setSpeed(s) { speed = s; postT(); },
+  setLoop(a, b) { loop = a == null ? null : [a, b]; },
+  config(c) { if (c.postEvery != null) postEvery = c.postEvery; if (c.clock) clockMode = c.clock; },
+  // Rust-timer mode: Rust picks the frame, the page only draws it.
+  showFrame(f, sent) {
+    if (bench) bench.arrivals.push(epoch() - sent);
+    t = f / FPS; draw();
+  },
+  bench(ms, label) { startBench(ms, label); },
+  trace() { trace = []; },
+  reload() { load(); },
+  marks(list) { marks = list; renderMarks(); },
+  layout() { fit(); post({ type: 'layout', ...fitted }); },
+  ping(id, sent) { post({ type: 'pong', id, sent, recv: epoch() }); },
+};
+
+// First load uses the page's own iframe.
+gen = 1;
+frame.dataset.gen = gen;
+frame.style.visibility = 'hidden';
+loading = frame;
+reloadStart = performance.now();
+frame.addEventListener('load', () => mount(frame), { once: true });
+frame.src = SCENE;
+post({ type: 'hello', ...fitted });
+</script>
+</body>
+</html>
