@@ -4,6 +4,7 @@
 mod app;
 mod assets;
 pub mod capture;
+pub mod chat;
 pub mod errors;
 pub mod geometry;
 mod help;
