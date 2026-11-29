@@ -50,7 +50,7 @@ the app's name and icon in the Dock.
 
 ```sh
 scenemux init my-video && cd my-video
-scenemux                               # open scene.html in the app (same as scenemux open)
+scenemux open                          # open scene.html in the app
 scenemux stills scene.html 2 4.5       # out/still-2.png, out/still-4.5.png
 scenemux shot scene.html 4.5 out/x.png 100 200 640 360   # frame at 4.5 s with a region outlined
 scenemux video                         # out/scene.mp4

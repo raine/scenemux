@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use engine::exec::{CancelToken, Cancelled};
 use engine::imaging::Rect;
 use engine::stills::RenderOptions;
@@ -16,8 +16,7 @@ use engine::video::VideoOptions;
     name = "scenemux",
     version,
     about = "scenemux: HTML scenes rendered as video",
-    after_help = "Without a command, opens scene.html in the current directory in the app.\n\
-                  The scene path defaults to scene.html. Output goes to out/ beside the scene.\n\
+    after_help = "The scene path defaults to scene.html. Output goes to out/ beside the scene.\n\
                   Rendering uses WebKit and needs a macOS login session (the screen may be locked)."
 )]
 struct Cli {
@@ -150,6 +149,14 @@ fn serve_removed() -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Prints the same top-level help as `scenemux --help`.
+fn print_help() -> ExitCode {
+    match Cli::command().print_help() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
 /// Hands a scene to the app (launching it if needed). Without a scene, the
 /// current directory's scene.html when there is one; otherwise the app comes
 /// forward and asks for a scene if no window is open.
@@ -186,11 +193,7 @@ fn main() -> ExitCode {
         Some(Cmd::App) => return app::run_app(),
         // Finder or the Dock opening the bundle: be the app.
         None if app::launched_as_app() => return app::run_app(),
-        None => Cmd::Open {
-            scene: None,
-            fork: false,
-            new_chat: false,
-        },
+        None => return print_help(),
         Some(c) => c,
     };
     let cancel = CancelToken::new();
