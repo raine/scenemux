@@ -184,9 +184,9 @@ impl SceneWindow {
                     .h(px(30.))
                     .mx(px(6.))
                     .rounded(px(6.))
-                    .bg(t.tx)
+                    .bg(t.accent_fill)
                     .hover(|s| s.opacity(0.9))
-                    .child(ui::icon(if self.playing { "pause" } else { "play" }, 14., t.panel))
+                    .child(ui::icon(if self.playing { "pause" } else { "play" }, 14., gpui::white()))
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, w, cx| this.toggle_play(&TogglePlay, w, cx)),
                     ),
