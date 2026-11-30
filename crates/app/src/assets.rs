@@ -52,13 +52,28 @@ pub fn icon(name: &str) -> SharedString {
 }
 
 fn svg(d: &str) -> String {
-    let paint = match d.strip_prefix("F:") {
-        Some(d) => format!(r#"<path fill="black" d="{d}"/>"#),
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">{}</svg>"#,
+        path(d, "black")
+    )
+}
+
+fn path(d: &str, color: &str) -> String {
+    match d.strip_prefix("F:") {
+        Some(d) => format!(r#"<path fill="{color}" d="{d}"/>"#),
         None => format!(
-            r#"<path fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="{d}"/>"#
+            r#"<path fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="{d}"/>"#
         ),
-    };
-    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">{paint}</svg>"#)
+    }
+}
+
+/// Every icon's `<path>`, painted in `currentColor`, for the host page.
+pub fn html_paths() -> serde_json::Value {
+    ICONS
+        .iter()
+        .map(|(n, d)| (n.to_string(), serde_json::Value::String(path(d, "currentColor"))))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 pub struct Assets;

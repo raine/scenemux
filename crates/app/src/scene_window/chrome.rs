@@ -386,12 +386,15 @@ impl SceneWindow {
     }
 
     fn draft_label(&self) -> String {
-        let at = round3(self.t);
+        let at = match self.mode {
+            Mode::Editing { t, .. } => t,
+            _ => round3(self.t),
+        };
         let kind = match &self.mode {
-            Mode::Editing { region } => notes::region_text(region.as_ref()),
+            Mode::Editing { region, .. } => notes::region_text(region.as_ref()),
             _ => String::new(),
         };
-        format!("{} · {kind}", clock(at))
+        format!("{} · {kind}", super::transport::tc(at))
     }
 
     /// The scene's slot: GPUI lays it out and the webview follows it.
@@ -438,7 +441,7 @@ impl SceneWindow {
                     cx.notify();
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, e: &gpui::ScrollEvent, _, cx| {
                 if let Some(z) = this.zoom {
                     let d = e.delta.pixel_delta(px(20.));
                     this.pan_by(z, -f64::from(d.x), -f64::from(d.y), cx);

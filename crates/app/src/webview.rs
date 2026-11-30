@@ -4,10 +4,11 @@
 //! NSView, so its frame is set in the same top-left coordinates GPUI lays
 //! out in. The container answers `hitTest:` with nil and never becomes first
 //! responder, so clicks, drags, scrolls and keys over the scene all reach
-//! GPUI. A subview composites above GPUI's Metal layer: GPUI can't draw over
-//! the webview's rectangle.
+//! GPUI, except inside the "hot" rectangles the page reports (its note
+//! card), which hit the webview. A subview composites above GPUI's Metal
+//! layer: GPUI can't draw over the webview's rectangle.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use async_channel::Sender;
 use objc2::rc::Retained;
@@ -27,10 +28,16 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 /// dies, in the same channel as the page's own messages.
 pub const CRASHED: &str = r#"{"type":"crashed"}"#;
 
+pub struct PassthroughIvars {
+    /// Where the webview takes the pointer, in the container's points.
+    hot: RefCell<Vec<NSRect>>,
+}
+
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "ScenemuxPassthroughView"]
+    #[ivars = PassthroughIvars]
     struct Passthrough;
 
     impl Passthrough {
@@ -45,8 +52,26 @@ define_class!(
         }
 
         #[unsafe(method(hitTest:))]
-        fn hit_test(&self, _point: NSPoint) -> *mut AnyObject {
-            std::ptr::null_mut()
+        fn hit_test(&self, point: NSPoint) -> *mut AnyObject {
+            let hot = self.ivars().hot.borrow();
+            if hot.is_empty() {
+                return std::ptr::null_mut();
+            }
+            // `point` is in the superview's coordinates.
+            // SAFETY: the view hierarchy is only touched on the main thread.
+            let sup = unsafe { self.superview() };
+            let p = self.convertPoint_fromView(point, sup.as_deref());
+            let inside = |r: &NSRect| {
+                p.x >= r.origin.x
+                    && p.y >= r.origin.y
+                    && p.x < r.origin.x + r.size.width
+                    && p.y < r.origin.y + r.size.height
+            };
+            if hot.iter().any(inside) {
+                unsafe { msg_send![super(self), hitTest: point] }
+            } else {
+                std::ptr::null_mut()
+            }
         }
     }
 );
@@ -90,6 +115,7 @@ impl Handler {
 }
 
 pub struct WebView {
+    parent: Retained<NSView>,
     container: Retained<Passthrough>,
     view: Retained<WKWebView>,
     _handler: Retained<Handler>,
@@ -121,8 +147,11 @@ impl WebView {
         let parent =
             gpui_view(window).ok_or_else(|| anyhow::anyhow!("the window has no AppKit view"))?;
         unsafe {
+            let container = Passthrough::alloc(mtm).set_ivars(PassthroughIvars {
+                hot: RefCell::new(vec![]),
+            });
             let container: Retained<Passthrough> =
-                msg_send![Passthrough::alloc(mtm), initWithFrame: parent.bounds()];
+                msg_send![super(container), initWithFrame: parent.bounds()];
             container.setAutoresizingMask(
                 NSAutoresizingMaskOptions::ViewWidthSizable
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -159,6 +188,7 @@ impl WebView {
                 .ok_or_else(|| anyhow::anyhow!("bad URL {url}"))?;
             view.loadRequest(&NSURLRequest::requestWithURL(&url));
             Ok(WebView {
+                parent,
                 container,
                 view,
                 _handler: handler,
@@ -175,6 +205,35 @@ impl WebView {
         self.frame.set(Some(f));
         let rect = NSRect::new(NSPoint::new(f.0, f.1), NSSize::new(f.2, f.3));
         self.view.setFrame(rect);
+    }
+
+    /// Lets the pointer reach the page inside `rects`, given in the page's
+    /// points.
+    pub fn set_hot(&self, rects: &[(f64, f64, f64, f64)]) {
+        let (x0, y0) = self.frame.get().map_or((0.0, 0.0), |f| (f.0, f.1));
+        *self.container.ivars().hot.borrow_mut() = rects
+            .iter()
+            .map(|r| NSRect::new(NSPoint::new(x0 + r.0, y0 + r.1), NSSize::new(r.2, r.3)))
+            .collect();
+    }
+
+    /// Gives the page the keyboard.
+    pub fn focus(&self) {
+        if let Some(w) = self.view.window() {
+            w.makeFirstResponder(Some(&self.view));
+        }
+    }
+
+    /// Gives the keyboard back to GPUI, if the page has it.
+    pub fn blur(&self) {
+        let Some(w) = self.view.window() else { return };
+        let has = w.firstResponder().is_some_and(|r| {
+            r.downcast_ref::<NSView>()
+                .is_some_and(|v| v.isDescendantOf(&self.view))
+        });
+        if has {
+            w.makeFirstResponder(Some(&self.parent));
+        }
     }
 
     /// Runs `js` in the host page, without waiting for a result.

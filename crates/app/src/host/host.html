@@ -5,7 +5,9 @@
 <title>scenemux</title>
 <style>
   :root { --stage: #0c0d0f; --ring: #3a3d45; --accent: #5b9dff; --err: #ff6a5c; --agent: #a98bff;
-    --ok: #3ccf7a; --tx: #e8e9ec; --tx2: #a4a8b1; --fsh: 0 0 0 0 transparent; }
+    --ok: #3ccf7a; --tx: #e8e9ec; --tx2: #a4a8b1; --tx3: #767b85; --note: #f2b544; --note-ink: #1b1403;
+    --raise: #24262b; --raise2: #2d3036; --line2: #3a3d45; --panel: #191a1e; --accent-line: #5b9dff66;
+    --accent-bg: #5b9dff22; --accent-fill: #2f6fdb; --fsh: 0 0 0 0 transparent; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--stage); }
   iframe, #anno { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; border: 0;
     transform-origin: 0 0; pointer-events: none; }
@@ -21,7 +23,7 @@
   #edge.flash { animation: flash .7s; }
   @keyframes flash { from { box-shadow: 0 0 0 3px var(--ok), var(--fsh); } }
   /* Shown in place of the scene when there is none to show. */
-  #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+  #msg { position: absolute; z-index: 2; inset: 0; display: none; align-items: center; justify-content: center;
     padding: 24px; text-align: center; font: 13px/1.5 -apple-system, system-ui; color: var(--tx2); }
   #msg.on { display: flex; }
   #msg div { max-width: 460px; }
@@ -31,16 +33,61 @@
     border: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
     background: color-mix(in srgb, var(--err) 10%, transparent); color: var(--tx); font: 11px/1.55 ui-monospace, Menlo; }
   #msg svg { color: var(--err); }
-  .mark { position: absolute; box-sizing: border-box; border: 4px solid #ff2d6f; border-radius: 6px; }
-  .mark.pt { width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; }
-  .mark.live { border-style: dashed; }
-  .mark b { position: absolute; left: -4px; top: -40px; padding: 2px 10px; border-radius: 6px; background: #ff2d6f;
-    color: #fff; font: 600 22px system-ui; white-space: nowrap; }
+  /* Marks live in scene pixels inside #anno; --k is its scale, so sizes
+     divided by it come out in screen points. */
+  #anno { --k: 1; }
+  .mark { position: absolute; box-sizing: border-box; border: calc(2px / var(--k)) solid var(--note);
+    border-radius: calc(3px / var(--k)); box-shadow: 0 0 0 calc(1px / var(--k)) rgba(0,0,0,.5); }
+  .mark.pt { width: calc(30px / var(--k)); height: calc(30px / var(--k)); border-radius: 50%; transform: translate(-50%, -50%); }
+  .mark.draft { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .mark.live { border-width: calc(1.5px / var(--k)); border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .mark b { position: absolute; left: calc(-2px / var(--k)); top: calc(-21px / var(--k)); transform-origin: 0 0;
+    transform: scale(calc(1 / var(--k))); height: 19px; padding: 0 6px; border-radius: 3px; background: var(--note);
+    color: var(--note-ink); font: 600 11px/19px -apple-system, system-ui; white-space: nowrap; }
+  .mark.pt b { left: calc(32px / var(--k)); top: calc(4px / var(--k)); }
+
+  /* The note being written, on the scene beside its mark. */
+  #card { position: absolute; z-index: 3; display: none; width: 330px; box-sizing: border-box; padding: 8px 8px 7px;
+    border: 1px solid var(--accent-line); border-radius: 10px; background: var(--raise); color: var(--tx);
+    box-shadow: 0 10px 30px rgba(0,0,0,.45), 0 0 0 1px rgba(0,0,0,.25); font: 12px -apple-system, system-ui; cursor: default; }
+  #card.on { display: block; }
+  #card svg { flex: none; }
+  #card .h { display: flex; align-items: center; gap: 6px; padding-left: 2px; color: var(--accent);
+    font: 11px ui-monospace, Menlo; white-space: nowrap; }
+  #card .h b { font: 600 12px -apple-system, system-ui; }
+  #card .h span { color: var(--tx2); }
+  #card .h .t { background: var(--accent-bg); color: var(--accent); border-radius: 4px; padding: 1px 5px; font-weight: 600; cursor: pointer; }
+  #card .h .seg { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #card .grow { flex: 1; }
+  #card .sub { display: flex; align-items: center; gap: 6px; padding: 2px 2px 0; color: var(--tx3);
+    font: 10.5px ui-monospace, Menlo; white-space: nowrap; }
+  #card .sub span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #card textarea { display: block; width: 100%; box-sizing: border-box; height: 56px; margin: 7px 0 6px; padding: 6px 8px;
+    border: 1px solid var(--line2); border-radius: 7px; outline: 0; resize: none; background: var(--panel); color: var(--tx);
+    font: 13px/1.4 -apple-system, system-ui; }
+  #card textarea:focus { border-color: var(--accent); }
+  #card textarea::placeholder { color: var(--tx3); }
+  #card .f { display: flex; align-items: center; gap: 6px; }
+  #card button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 6px;
+    border: 1px solid var(--line2); background: var(--raise); color: var(--tx); font: 500 11.5px -apple-system, system-ui; }
+  #card button:hover { background: var(--raise2); }
+  #card button.ghost { border-color: transparent; background: none; color: var(--tx2); }
+  #card button.ghost:hover { background: var(--raise2); color: var(--tx); }
+  #card button.pri { border-color: var(--accent-fill); background: var(--accent-fill); color: #fff; }
+  #card button.ib { width: 22px; padding: 0; justify-content: center; }
+  #card .k { padding: 0 4px; border-radius: 3px; background: var(--raise2); color: var(--tx3); font: 10px ui-monospace, Menlo; }
+  #card button.pri .k { background: rgba(255,255,255,.2); color: rgba(255,255,255,.85); }
+  .flash-pill { position: absolute; z-index: 4; display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px 0 8px;
+    border-radius: 12px; background: var(--note); color: var(--note-ink); font: 600 12px -apple-system, system-ui;
+    white-space: nowrap; box-shadow: 0 4px 14px rgba(0,0,0,.4); animation: pill 1.5s forwards; pointer-events: none; }
+  @keyframes pill { 0% { opacity: 0; transform: translateY(4px); } 12%, 70% { opacity: 1; transform: none; } 100% { opacity: 0; } }
 </style>
 </head>
 <body>
 <div id="edge"></div>
 <div id="msg"></div>
+<div id="card"></div>
 <div id="anno"></div>
 <script src="clock.js"></script>
 <script>
@@ -70,6 +117,8 @@ const clock = createClock();
 let transform = '';
 // Where the app places the scene while zoomed ({k, ox, oy}), else null: fit.
 let placed = null;
+// Where the scene is now, in page points.
+let view = { k: 1, ox: 0, oy: 0 };
 function fit() {
   const w = innerWidth, h = innerHeight;
   let k = Math.max(0, Math.min((w - 2 * pad) / 1920, (h - 2 * pad) / 1080));
@@ -78,6 +127,9 @@ function fit() {
   transform = `translate(${ox}px, ${oy}px) scale(${k})`;
   for (const f of document.querySelectorAll('iframe')) f.style.transform = transform;
   $('anno').style.transform = transform;
+  $('anno').style.setProperty('--k', k);
+  view = { k, ox, oy };
+  placeCard();
   Object.assign($('edge').style, { left: `${ox}px`, top: `${oy}px`, width: `${1920 * k}px`, height: `${1080 * k}px`, display: scene ? 'block' : 'none' });
 }
 addEventListener('resize', fit);
@@ -207,9 +259,10 @@ let marksHtml = '';
 function renderMarks() {
   const f = Math.round(t * FPS);
   let html = '';
-  if (!marks.drawing) for (const n of marks.notes) if (Math.round(n.t * FPS) === f || n.id === marks.hover) html += markHtml(n.rect, n.label);
+  // Kept notes mark their frame while paused; playback stays clean.
+  if (!marks.drawing) for (const n of marks.notes) if ((!playing && Math.round(n.t * FPS) === f) || n.id === marks.hover) html += markHtml(n.rect, n.label);
   if (marks.live) html += markHtml(marks.live, '', 'live');
-  if (marks.pending) html += markHtml(marks.pending.rect, marks.pending.label);
+  if (marks.pending) html += markHtml(marks.pending.rect, marks.pending.label, 'draft');
   if (html !== marksHtml) { marksHtml = html; $('anno').innerHTML = html; }
   $('anno').classList.toggle('drawing', !!marks.drawing);
   $('edge').className = marks.ring || '';
@@ -246,6 +299,90 @@ function elementAt({ x, y, w, h }) {
   return parts.join(' > ') + (text ? ` "${text.length > 70 ? text.slice(0, 70) + '…' : text}"` : '');
 }
 
+// ---------- The note card ----------
+// The note being written sits on the scene next to its mark: below it, else
+// above, right or left, and inside the mark's corner when the mark fills the
+// frame. The page reports the card's rectangle so the app lets the pointer
+// through to it, and posts what the user does with it.
+let icons = {};
+const icon = (name, size) => `<svg width="${size}" height="${size}" viewBox="0 0 16 16">${icons[name] ?? ''}</svg>`;
+let card = null; // what the app asked for: { rect, kind, title, t, frame, seg, placeholder, text }
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+function showCard(c) {
+  card = c;
+  const el = $('card');
+  el.classList.toggle('on', !!c);
+  if (!c) { el.replaceChildren(); reportHot(); return; }
+  const r = c.rect;
+  let where = 'whole frame', inspect = '';
+  try { if (r && frame) where = elementAt(r); } catch {}
+  if (r) where += r.w || r.h ? ` · ${r.w}×${r.h} at ${r.x}, ${r.y}` : ` · ${r.x}, ${r.y}`;
+  try { inspect = (scene?.win.inspect?.(r ?? null) ?? []).map(String).join(' · '); } catch {}
+  el.innerHTML = `<div class="h">${icon(c.kind, 12)}<b>${esc(c.title)}</b><span class="t" data-act="back" title="Back to this frame">${esc(c.t)}</span><span>${esc(c.frame)}</span><span class="seg">${esc(c.seg)}</span><i class="grow"></i><button class="ghost ib" data-act="cancel" title="Discard (Esc)">${icon('x', 12)}</button></div>
+    <div class="sub">${icon('target', 10)}<span>${esc(where)}</span></div>
+    ${inspect ? `<div class="sub">${icon('eye', 10)}<span>${esc(inspect)}</span></div>` : ''}
+    <textarea placeholder="${esc(c.placeholder)}"></textarea>
+    <div class="f"><button class="ghost" data-act="copy" title="Copy the note with its screenshot (⌘⇧C)">${icon('copy', 12)}Copy</button><i class="grow"></i><button data-act="keep">${icon('keep', 12)}Keep<span class="k">⌥↵</span></button><button class="pri" data-act="send">${icon('arrowUp', 12)}Send<span class="k">↵</span></button></div>`;
+  const ta = el.querySelector('textarea');
+  ta.value = c.text ?? '';
+  ta.addEventListener('keydown', (e) => {
+    const act = e.key === 'Escape' ? 'cancel'
+      : e.key === 'Enter' && e.altKey ? 'keep'
+      : e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey ? 'send'
+      : (e.key === 'c' || e.key === 'C') && e.metaKey && e.shiftKey ? 'copy'
+      : null;
+    if (act) { e.preventDefault(); cardAct(act); }
+  });
+  placeCard();
+  ta.focus();
+}
+function cardAct(act) {
+  const ta = $('card').querySelector('textarea');
+  post({ type: 'card', act, text: ta ? ta.value : '' });
+}
+$('card').addEventListener('mousedown', (e) => { if (e.target.closest('[data-act]')) e.preventDefault(); });
+$('card').addEventListener('click', (e) => {
+  const a = e.target.closest('[data-act]');
+  if (a) cardAct(a.dataset.act);
+});
+function placeCard() {
+  const el = $('card');
+  if (!card) return;
+  const { k, ox, oy } = view;
+  const W = innerWidth, H = innerHeight, g = 10, m = 8, w = el.offsetWidth, h = el.offsetHeight;
+  const cx = (v) => Math.min(Math.max(v, m), Math.max(m, W - w - m)), cy = (v) => Math.min(Math.max(v, m), Math.max(m, H - h - m));
+  const s = card.rect;
+  const r = !s ? null : s.w || s.h ? { x: ox + s.x * k, y: oy + s.y * k, w: s.w * k, h: s.h * k } : { x: ox + s.x * k - 17, y: oy + s.y * k - 17, w: 34, h: 34 };
+  let x, y;
+  if (!r) { x = cx(ox + 1920 * k - w - m); y = cy(oy + 1080 * k - h - m); }
+  else if (H - (r.y + r.h) - g - m >= h) { x = cx(r.x); y = r.y + r.h + g; }
+  else if (r.y - g - m >= h) { x = cx(r.x); y = r.y - g - h; }
+  else if (W - (r.x + r.w) - g - m >= w) { x = r.x + r.w + g; y = cy(r.y); }
+  else if (r.x - g - m >= w) { x = r.x - g - w; y = cy(r.y); }
+  else { x = cx(r.x + r.w - w - g); y = cy(r.y + r.h - h - g); }
+  el.style.left = `${Math.round(x)}px`;
+  el.style.top = `${Math.round(y)}px`;
+  reportHot();
+}
+// The rectangles the pointer should reach the page in, in page points.
+let hotSent = '';
+function reportHot() {
+  const rects = [];
+  if (card) { const b = $('card').getBoundingClientRect(); rects.push([b.left, b.top, b.width, b.height]); }
+  const key = JSON.stringify(rects);
+  if (key !== hotSent) { hotSent = key; post({ type: 'hot', rects }); }
+}
+// A pill where the card was, saying what happened to the note.
+function pill(text) {
+  const el = $('card'), p = document.body.appendChild(document.createElement('div'));
+  p.className = 'flash-pill';
+  p.innerHTML = `${icon('check', 12)}${esc(text)}`;
+  p.style.left = el.style.left || '8px';
+  p.style.top = el.style.top || '8px';
+  setTimeout(() => p.remove(), 1500);
+}
+
 // ---------- API for the app ----------
 window.host = {
   get t() { return t; },
@@ -261,7 +398,7 @@ window.host = {
   },
   load(g, url, timeoutMs) { load(g, url, timeoutMs); },
   play() { if (scene) { playing = true; startLoop(); } postState(); },
-  pause() { playing = false; postState(); },
+  pause() { playing = false; renderMarks(); postState(); },
   seek(x) {
     t = Number(x) || 0;
     clampT();
@@ -284,6 +421,9 @@ window.host = {
   },
   marks(m) { marks = { ...marks, ...m }; renderMarks(); },
   place(p) { placed = p; fit(); },
+  icons(map) { icons = map; },
+  card(c) { showCard(c); },
+  pill(text) { pill(text); },
   // A message in place of the scene ({title, body, code}), or null.
   message(m) {
     const el = $('msg');

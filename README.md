@@ -105,9 +105,10 @@ chat in `~/Library/Application Support/scenemux/`.
   that only suit live playback, such as `will-change: transform` on its
   camera layer.
 - **Annotations:** press A, then drag a region, click a point or press ↵ for
-  the time only, and write a note. ↵ sends it to the chat, ⌘↵ copies it, and
-  ⇧⌘↵ keeps it in the Notes column, where "Copy all for the agent" copies
-  every kept note. A note is Markdown with its time, frame, segment, region,
+  the time only, and write the note in the card that opens beside the mark.
+  ↵ sends it to the chat, ⌘⇧C copies it, and ⌥↵ keeps it in the Notes
+  column, where "Copy all for the agent" copies every kept note. Kept notes
+  mark their frame while the player is paused. A note is Markdown with its time, frame, segment, region,
   the element under it, the scene's `inspect` lines and a screenshot: the
   region at 2x, or the frame with the point circled, saved in
   `$TMPDIR/scenemux/annotations/`.

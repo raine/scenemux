@@ -34,7 +34,6 @@ use crate::notes::{self, Annotation, Shot, ShotStatus, clock, round3};
 use crate::reload::{Failed, PAGE_TIMEOUT, Poll, Ready, Reload};
 use crate::state::{ProjectState, SPEEDS};
 use crate::store::Store;
-use crate::text_input::TextInput;
 use crate::watch::Watch;
 use crate::webview::WebView;
 use crate::{capture, help};
@@ -56,9 +55,6 @@ actions!(
         ToggleNotes,
         Cancel,
         TimeOnly,
-        CopyNote,
-        AddNote,
-        AttachNote,
         ReloadScene,
         CloseWindow,
         ToggleFullScreen,
@@ -128,10 +124,9 @@ enum Mode {
     Drawing {
         drag: Option<(Point<Pixels>, Point<Pixels>)>,
     },
-    /// Writing the note for a region (or the time).
-    Editing {
-        region: Option<Region>,
-    },
+    /// Writing the note for a region (or the time) at frame time `t`, in
+    /// the card on the scene.
+    Editing { region: Option<Region>, t: f64 },
 }
 
 /// Where a finished note goes.
@@ -186,7 +181,6 @@ pub struct SceneWindow {
     web: Option<Rc<WebView>>,
     messages: async_channel::Sender<String>,
     focus: FocusHandle,
-    input: Entity<TextInput>,
     slot: Rc<Cell<ViewRect>>,
     track: Rc<Cell<Bounds<Pixels>>>,
     bar: Rc<Cell<Bounds<Pixels>>>,
@@ -373,7 +367,6 @@ impl SceneWindow {
             web: None,
             messages,
             focus: cx.focus_handle(),
-            input: cx.new(|cx| TextInput::new("What should change here?", cx)),
             slot: Rc::default(),
             track: Rc::default(),
             bar: Rc::default(),
@@ -504,6 +497,7 @@ impl SceneWindow {
                 self.ring_sent.set("");
                 let init = json!({ "pad": PAD, "t": self.t, "speed": self.speed, "loop": self.range.map(|(a, b)| [a, b]) });
                 self.command(&format!("init({init})"));
+                self.eval(&format!("host.icons({})", crate::assets::html_paths()));
                 self.send_theme(cx);
                 self.start_load(cx);
             }
@@ -537,6 +531,23 @@ impl SceneWindow {
                 }
             }
             "inspect" => self.on_inspect(&v, window, cx),
+            "card" => self.on_card(&v, window, cx),
+            "hot" => {
+                let rects: Vec<(f64, f64, f64, f64)> = v["rects"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|r| {
+                                let n = |i: usize| r.get(i)?.as_f64();
+                                Some((n(0)?, n(1)?, n(2)?, n(3)?))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Some(w) = &self.web {
+                    w.set_hot(&rects);
+                }
+            }
             "crashed" => self.on_crash(window, cx),
             _ => {}
         }
@@ -1076,14 +1087,58 @@ impl SceneWindow {
         }
     }
 
-    fn open_editor(&mut self, region: Option<Region>, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = Mode::Editing { region };
-        self.column = true;
-        self.input.update(cx, |i, cx| i.reset(window, cx));
-        let h = self.input.focus_handle(cx);
-        window.focus(&h, cx);
+    fn open_editor(&mut self, region: Option<Region>, _: &mut Window, cx: &mut Context<Self>) {
+        self.mode = Mode::Editing {
+            region,
+            t: round3(self.current_t()),
+        };
         self.send_marks();
+        self.send_card();
+        if let Some(w) = &self.web {
+            w.focus();
+        }
         cx.notify();
+    }
+
+    /// Shows the note card for the note being written, or hides it.
+    fn send_card(&self) {
+        let card = match self.mode {
+            Mode::Editing { region, t } => {
+                let (kind, title) = match region {
+                    Some(Region::Rect { .. }) => ("annot", "Region"),
+                    Some(Region::Point { .. }) => ("target", "Point"),
+                    None => ("clock", "This frame"),
+                };
+                json!({
+                    "rect": region.map(|r| r.to_json()),
+                    "kind": kind,
+                    "title": title,
+                    "t": transport::tc(t),
+                    "frame": format!("f {}", (t * self.fps()).round() as i64),
+                    "seg": self.segment_at(t).map(|s| s.name().to_string()).unwrap_or_default(),
+                    "placeholder": "What should change here?",
+                })
+            }
+            _ => Value::Null,
+        };
+        self.eval(&format!("host.card({card})"));
+    }
+
+    /// What the user did in the note card.
+    fn on_card(&mut self, v: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let text = v["text"].as_str().unwrap_or("").trim().to_string();
+        match v["act"].as_str() {
+            Some("send") => self.commit(To::Chat, text, window, cx),
+            Some("keep") => self.commit(To::Keep, text, window, cx),
+            Some("copy") => self.commit(To::Copy, text, window, cx),
+            Some("cancel") => self.stop_annotating(window, cx),
+            Some("back") => {
+                if let Mode::Editing { t, .. } = self.mode {
+                    self.go_to(t, cx);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
@@ -1100,10 +1155,17 @@ impl SceneWindow {
     }
 
     fn stop_annotating(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_editing = matches!(self.mode, Mode::Editing { .. });
         self.mode = Mode::Watching;
-        self.input.update(cx, |i, cx| i.reset(window, cx));
+        if was_editing {
+            self.send_card();
+            if let Some(w) = &self.web {
+                w.blur();
+            }
+        }
         window.focus(&self.focus, cx);
         self.send_marks();
+        cx.notify();
     }
 
     fn drag_region(&self) -> Option<Region> {
@@ -1139,7 +1201,7 @@ impl SceneWindow {
                 self.drag_region().map_or(Value::Null, |r| r.to_json()),
                 Value::Null,
             ),
-            Mode::Editing { region } => (
+            Mode::Editing { region, .. } => (
                 false,
                 Value::Null,
                 region.map_or(Value::Null, |r| json!({ "rect": r.to_json(), "label": "" })),
@@ -1185,6 +1247,16 @@ impl SceneWindow {
             "--ok": css(t.ok),
             "--tx": css(t.tx),
             "--tx2": css(t.tx2),
+            "--tx3": css(t.tx3),
+            "--note": css(t.note),
+            "--note-ink": css(t.note_ink),
+            "--raise": css(t.raise),
+            "--raise2": css(t.raise2),
+            "--line2": css(t.line2),
+            "--panel": css(t.panel),
+            "--accent-line": css(t.accent_line),
+            "--accent-bg": css(t.accent_bg),
+            "--accent-fill": css(t.accent_fill),
             "--fsh": if t.dark { "0 0 0 0 transparent" } else { "0 2px 12px rgba(0,0,0,.12)" },
         });
         self.eval(&format!("host.theme({vars})"));
@@ -1237,17 +1309,15 @@ impl SceneWindow {
 
     /// Makes the note in the editor: asks the page what's under its region,
     /// starts its screenshot, then copies or keeps it once the page answers.
-    fn commit(&mut self, to: To, window: &mut Window, cx: &mut Context<Self>) {
-        let Mode::Editing { region } = self.mode else {
+    fn commit(&mut self, to: To, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Mode::Editing { region, t } = self.mode else {
             return;
         };
-        let text = self.input.read(cx).text().trim().to_string();
         if text.is_empty() {
             self.show_flash("Write the note first", cx);
             return;
         }
         let fps = self.fps();
-        let t = round3(self.t);
         let id = notes::new_id();
         let note = Annotation {
             id: id.clone(),
@@ -1433,7 +1503,7 @@ impl SceneWindow {
             }
             To::Keep => {
                 self.notes.push(note);
-                self.show_flash("Added to notes", cx);
+                self.eval(&format!("host.pill({})", json!(format!("Kept note {}", self.notes.len()))));
                 self.send_marks();
                 self.persist(cx);
             }
