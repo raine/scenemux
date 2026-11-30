@@ -313,7 +313,7 @@ impl SceneWindow {
                     .into_any_element()
             }
             Status::Draft => bar(Some((t.accent_bg, t.accent_line)))
-                .child(label("pencil", &self.draft_title(), t.accent))
+                .child(label(self.draft_icon(), &self.draft_title(), t.accent))
                 .child(dim(self.draft_label()))
                 .child(div().flex_1())
                 .child(
@@ -385,6 +385,15 @@ impl SceneWindow {
                     cx.listener(|this, _: &ClickEvent, _, cx| this.set_zoom(Some(1.0), cx)),
                 ),
             )
+    }
+
+    /// The note's kind: a region, a point or the whole frame.
+    fn draft_icon(&self) -> &'static str {
+        match &self.mode {
+            Mode::Editing { region: Some(Region::Rect { .. }), .. } => "annot",
+            Mode::Editing { region: Some(Region::Point { .. }), .. } => "target",
+            _ => "clock",
+        }
     }
 
     fn draft_title(&self) -> String {

@@ -378,6 +378,8 @@ impl SceneWindow {
                 PanelEvent::Seek { t, region } => this.show_chip(*t, *region, cx),
                 PanelEvent::Changed => this.persist(cx),
             }),
+            // Render picks the theme; redraw everything when it changes.
+            cx.observe_window_appearance(window, |_, window, _| window.refresh()),
             cx.observe_window_bounds(window, |this, window, cx| {
                 if !window.is_fullscreen() {
                     let s = window.viewport_size();

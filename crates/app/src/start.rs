@@ -19,6 +19,7 @@ const RECENT: usize = 6;
 
 pub struct Start {
     focus: FocusHandle,
+    _appearance: gpui::Subscription,
     recent: Vec<(PathBuf, u64)>,
     /// Why the last open or new scene failed.
     error: Option<String>,
@@ -46,6 +47,8 @@ pub fn open(cx: &mut App) -> anyhow::Result<WindowHandle<Start>> {
                 window.focus(&focus, cx);
                 Start {
                     focus,
+                    // Render picks the theme; redraw when it changes.
+                    _appearance: cx.observe_window_appearance(window, |_, window, _| window.refresh()),
                     recent,
                     error: None,
                 }
