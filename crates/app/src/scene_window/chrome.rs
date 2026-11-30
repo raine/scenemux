@@ -337,9 +337,27 @@ impl SceneWindow {
                         div().flex_none().text_color(t.accent).child(f)
                     }))
                     .children(fmt.map(|f| div().flex_none().text_color(t.tx2).child(f)))
+                    .when(self.meta.is_some(), |d| d.child(self.render_zoom(t, cx)))
                     .into_any_element()
             }
         }
+    }
+
+    /// Fit and 100%, with the scale each shows; a zoom other than 100%
+    /// shows its own.
+    fn render_zoom(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let pct = |k: f64| format!("{}%", (k * 100.0).round());
+        let z = self.view_zoom().map(|z| z.k);
+        ui::segmented(t, 20.)
+            .child(
+                ui::seg_item("zfit", format!("Fit {}", pct(self.fit_k())), z.is_none(), true, t)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_zoom(None, cx))),
+            )
+            .child(
+                ui::seg_item("z100", pct(z.unwrap_or(1.0)), z.is_some(), false, t).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.set_zoom(Some(1.0), cx)),
+                ),
+            )
     }
 
     fn draft_label(&self) -> String {
@@ -357,13 +375,23 @@ impl SceneWindow {
         let slot = self.slot.clone();
         let web = self.web.clone();
         let drawing = matches!(self.mode, Mode::Drawing { .. });
+        let zoom = self.view_zoom();
+        let cursor = if drawing {
+            Some(CursorStyle::Crosshair)
+        } else if self.pan.is_some() {
+            Some(CursorStyle::ClosedHand)
+        } else if self.zoom.is_some() {
+            Some(CursorStyle::OpenHand)
+        } else {
+            None
+        };
         div()
             .id("slot")
             .flex_1()
             .min_h_0()
             .relative()
             .bg(t.stage)
-            .when(drawing, |d| d.cursor(CursorStyle::Crosshair))
+            .when_some(cursor, |d, c| d.cursor(c))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
@@ -373,9 +401,24 @@ impl SceneWindow {
                     if let Mode::Drawing { drag } = &mut this.mode {
                         *drag = Some((e.position, e.position));
                         this.send_marks();
+                    } else if let Some(z) = this.zoom {
+                        this.pan = Some((e.position, z));
+                        cx.notify();
                     }
                 }),
             )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                this.stage_mouse = Some(e.position);
+                if this.peek {
+                    cx.notify();
+                }
+            }))
+            .on_scroll_wheel(cx.listener(|this, e: &gpui::ScrollWheelEvent, _, cx| {
+                if let Some(z) = this.zoom {
+                    let d = e.delta.pixel_delta(px(20.));
+                    this.pan_by(z, -f64::from(d.x), -f64::from(d.y), cx);
+                }
+            }))
             .child(
                 canvas(
                     move |bounds, _, _| {
@@ -393,6 +436,7 @@ impl SceneWindow {
                             y: r.1,
                             w: r.2,
                             h: r.3,
+                            zoom,
                         });
                         if let Some(w) = &web {
                             w.set_frame(r);
@@ -425,7 +469,9 @@ impl SceneWindow {
     /// A pointer drag anywhere in the window: scrubbing, drawing a region,
     /// or resizing the chat column.
     fn on_drag_move(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some((x0, w0)) = self.chat_drag {
+        if let Some((p0, z0)) = self.pan {
+            self.pan_by(z0, f64::from(at.x - p0.x), f64::from(at.y - p0.y), cx);
+        } else if let Some((x0, w0)) = self.chat_drag {
             self.chat_w = (w0 - f32::from(at.x - x0)).clamp(CHAT_WIDTH.0, CHAT_WIDTH.2);
             cx.notify();
         } else if let Some(drag) = self.tl_drag {
@@ -439,6 +485,9 @@ impl SceneWindow {
     }
 
     fn on_drag_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pan.take().is_some() {
+            cx.notify();
+        }
         if let Some(TlDrag::Range { from, moved: false, .. }) = self.tl_drag.take() {
             self.scrub_to(from, cx);
         }
@@ -512,6 +561,10 @@ impl Render for SceneWindow {
             self.agent_look = None;
         }
         self.sync_ring();
+        if self.peek && !window.is_window_active() {
+            self.peek = false;
+        }
+        self.sync_place();
         let t = theme(cx).clone();
         let now = self.current_t();
         self.ask_inspect(now);
@@ -553,6 +606,26 @@ impl Render for SceneWindow {
             .on_action(cx.listener(|this, _: &NextSegment, _, cx| this.jump_segment(1, cx)))
             .on_action(cx.listener(|this, _: &ToggleLoop, _, cx| this.toggle_loop_of(None, cx)))
             .on_action(cx.listener(|this, _: &SetIn, _, cx| this.set_range_end(true, cx)))
+            .on_action(cx.listener(|this, _: &ZoomFit, _, cx| this.set_zoom(None, cx)))
+            .on_action(cx.listener(|this, _: &Zoom100, _, cx| this.set_zoom(Some(1.0), cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_step(1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_step(-1, cx)))
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                let k = &e.keystroke;
+                if k.key == "z" && !k.modifiers.modified() && this.focus.is_focused(window) {
+                    if !this.peek {
+                        this.peek = true;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_up(cx.listener(|this, e: &gpui::KeyUpEvent, _, cx| {
+                if e.keystroke.key == "z" && this.peek {
+                    this.peek = false;
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &SetOut, _, cx| this.set_range_end(false, cx)))
             .on_action(cx.listener(|this, _: &GoToStart, _, cx| {
                 this.seek(0.0);

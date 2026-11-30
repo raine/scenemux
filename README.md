@@ -92,6 +92,10 @@ chat in `~/Library/Application Support/scenemux/`.
 - Space plays, ←/→ step a frame (⇧: a second), [ and ] jump between segments,
   L loops the current one (or double-click it on the timeline), and ? lists
   the keys.
+- Drag on the ruler to loop any range, and drag its ends to adjust it. I and
+  O set the range's start and end at the playhead; Esc clears it.
+- ⌘= and ⌘− zoom the stage, ⌘0 fits it, and drag or scroll pans a zoomed
+  scene. Hold Z to see the scene at 100% around the pointer.
 - The scene reloads in place when it or any file it loaded changes, and lands
   on the same frame. If the new version fails to load, the app keeps showing
   the last one that worked, with the error beside it.

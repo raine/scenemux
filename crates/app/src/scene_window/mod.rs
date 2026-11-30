@@ -28,7 +28,7 @@ use crate::chat::host::{self as chat_host, FrameQuery, Host, Shown};
 use crate::chat::record::{Backend, ChatRecord};
 use crate::chat::view::{ChatPanel, PanelEvent};
 use crate::errors::{self, ErrorLog, SceneError};
-use crate::geometry::{PAD, Region, ViewRect, snap_out};
+use crate::geometry::{Fit, PAD, Region, ViewRect, Zoom, snap_out};
 use crate::host::{self, CAPTURE_JS, HOST_PATH};
 use crate::notes::{self, Annotation, Shot, ShotStatus, clock, round3};
 use crate::reload::{Failed, PAGE_TIMEOUT, Poll, Ready, Reload};
@@ -62,6 +62,10 @@ actions!(
         ReloadScene,
         CloseWindow,
         ToggleFullScreen,
+        ZoomFit,
+        ZoomIn,
+        ZoomOut,
+        Zoom100,
         SetIn,
         SetOut,
     ]
@@ -206,6 +210,16 @@ pub struct SceneWindow {
     inspect_asked: Cell<Option<(u64, i64)>>,
     /// The frame the agent last asked to see during its turn, and its region.
     agent_look: Option<(f64, Option<Region>)>,
+    /// The stage's zoom; `None` fits the scene.
+    zoom: Option<Zoom>,
+    /// Z is held: the stage shows 100% around the pointer.
+    peek: bool,
+    /// A pan drag: where it started and the zoom then.
+    pan: Option<(gpui::Point<Pixels>, Zoom)>,
+    /// The pointer's last position over the stage.
+    stage_mouse: Option<gpui::Point<Pixels>>,
+    /// The placement last sent to the page: `Some(None)` for fit.
+    place_sent: Cell<Option<Option<Fit>>>,
     /// The monospace font family.
     mono: SharedString,
     /// The frame ring last sent to the page.
@@ -369,6 +383,11 @@ impl SceneWindow {
             inspect_line: None,
             inspect_asked: Cell::new(None),
             agent_look: None,
+            zoom: None,
+            peek: false,
+            pan: None,
+            stage_mouse: None,
+            place_sent: Cell::new(None),
             mono: crate::theme::mono(cx),
             ring_sent: Cell::new(""),
             loads: HashMap::new(),
@@ -471,6 +490,7 @@ impl SceneWindow {
         match v["type"].as_str().unwrap_or("") {
             "hello" => {
                 self.page_up = true;
+                self.place_sent.set(None);
                 let init =
                     json!({ "pad": PAD, "t": self.t, "speed": self.speed, "loop": self.range.map(|(a, b)| [a, b]) });
                 self.command(&format!("init({init})"));
@@ -1198,6 +1218,89 @@ impl SceneWindow {
         })
         .detach();
         self.stop_annotating(window, cx);
+        cx.notify();
+    }
+
+    /// The zoom the stage shows: a peek at 100% around the pointer while Z
+    /// is held, else the chosen zoom.
+    fn view_zoom(&self) -> Option<Zoom> {
+        if !self.peek {
+            return self.zoom;
+        }
+        let v = ViewRect {
+            zoom: self.zoom,
+            ..self.slot.get()
+        };
+        let (mx, my) = self.stage_mouse.map_or((v.x + v.w / 2.0, v.y + v.h / 2.0), |p| {
+            (f64::from(p.x), f64::from(p.y))
+        });
+        let s = v.to_scene(mx, my);
+        Some(Zoom::anchored(1.0, s, (mx - v.x, my - v.y), v.w, v.h))
+    }
+
+    /// Tells the page where to put the scene when that changed.
+    fn sync_place(&self) {
+        if !self.page_up {
+            return;
+        }
+        let v = ViewRect {
+            zoom: self.view_zoom(),
+            ..self.slot.get()
+        };
+        let want = v.zoom.map(|_| v.fit());
+        if self.place_sent.get() != Some(want) {
+            self.place_sent.set(Some(want));
+            let p = want.map_or(Value::Null, |f| json!({ "k": f.k, "ox": f.ox, "oy": f.oy }));
+            self.eval(&format!("host.place({p})"));
+        }
+    }
+
+    /// Fit's scale for the stage as it is now.
+    fn fit_k(&self) -> f64 {
+        ViewRect {
+            zoom: None,
+            ..self.slot.get()
+        }
+        .fit()
+        .k
+    }
+
+    /// Zooms to `k` about the stage's centre; at or below fit, fits.
+    fn set_zoom(&mut self, k: Option<f64>, cx: &mut Context<Self>) {
+        let v = ViewRect {
+            zoom: self.zoom,
+            ..self.slot.get()
+        };
+        self.zoom = k.filter(|k| *k > self.fit_k() + 1e-3).map(|k| {
+            let (cx, cy) = v.to_scene(v.x + v.w / 2.0, v.y + v.h / 2.0);
+            Zoom { k, cx, cy }.clamped(v.w, v.h, PAD)
+        });
+        cx.notify();
+    }
+
+    /// The next zoom step in or out from the current scale.
+    fn zoom_step(&mut self, dir: i32, cx: &mut Context<Self>) {
+        const STEPS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0];
+        let cur = self.zoom.map_or(self.fit_k(), |z| z.k);
+        let next = if dir > 0 {
+            STEPS.iter().find(|k| **k > cur + 1e-3).copied().or(self.zoom.map(|z| z.k))
+        } else {
+            STEPS.iter().rev().find(|k| **k < cur - 1e-3).copied()
+        };
+        self.set_zoom(next, cx);
+    }
+
+    /// Moves a zoomed scene by a pointer delta.
+    fn pan_by(&mut self, from: Zoom, dx: f64, dy: f64, cx: &mut Context<Self>) {
+        let v = self.slot.get();
+        self.zoom = Some(
+            Zoom {
+                cx: from.cx - dx / from.k,
+                cy: from.cy - dy / from.k,
+                ..from
+            }
+            .clamped(v.w, v.h, PAD),
+        );
         cx.notify();
     }
 

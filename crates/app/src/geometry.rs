@@ -36,18 +36,72 @@ pub fn fit(w: f64, h: f64, pad: f64) -> Fit {
     }
 }
 
-/// A view's rectangle, in window points.
+/// A zoom other than fit: scale `k` (1 is one scene pixel per point) and
+/// the scene point `(cx, cy)` at the view's centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zoom {
+    pub k: f64,
+    pub cx: f64,
+    pub cy: f64,
+}
+
+impl Zoom {
+    /// Scale `k` with scene point `s` under view point `v` of a `w`×`h` view.
+    pub fn anchored(k: f64, s: (f64, f64), v: (f64, f64), w: f64, h: f64) -> Zoom {
+        Zoom {
+            k,
+            cx: s.0 + (w / 2.0 - v.0) / k,
+            cy: s.1 + (h / 2.0 - v.1) / k,
+        }
+    }
+
+    /// The same zoom with its centre moved to where [`place`] puts it, so
+    /// panning past an edge doesn't build up slack.
+    pub fn clamped(self, w: f64, h: f64, pad: f64) -> Zoom {
+        let f = place(w, h, pad, Some(self));
+        Zoom {
+            k: self.k,
+            cx: (w / 2.0 - f.ox) / self.k,
+            cy: (h / 2.0 - f.oy) / self.k,
+        }
+    }
+}
+
+/// Where the scene sits in a `w`×`h` view: fit, or zoomed. A zoomed axis
+/// the view can hold is centred; a larger one keeps `pad` of stage at most
+/// past either edge.
+pub fn place(w: f64, h: f64, pad: f64, zoom: Option<Zoom>) -> Fit {
+    let Some(z) = zoom else {
+        return fit(w, h, pad);
+    };
+    let axis = |view: f64, size: f64, c: f64| {
+        let s = size * z.k;
+        if s + 2.0 * pad <= view {
+            (view - s) / 2.0
+        } else {
+            (view / 2.0 - c * z.k).clamp(view - s - pad, pad)
+        }
+    };
+    Fit {
+        k: z.k,
+        ox: axis(w, SCENE_W, z.cx),
+        oy: axis(h, SCENE_H, z.cy),
+    }
+}
+
+/// A view's rectangle, in window points, and the zoom it shows the scene at.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ViewRect {
     pub x: f64,
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    pub zoom: Option<Zoom>,
 }
 
 impl ViewRect {
     pub fn fit(&self) -> Fit {
-        fit(self.w, self.h, PAD)
+        place(self.w, self.h, PAD, self.zoom)
     }
 
     /// A window point in scene pixels, clamped to the frame and rounded.
@@ -154,12 +208,41 @@ mod tests {
     }
 
     #[test]
+    fn a_zoom_keeps_its_anchor_under_the_pointer() {
+        let (w, h) = (1000.0, 600.0);
+        let z = Zoom::anchored(1.0, (960.0, 540.0), (300.0, 200.0), w, h);
+        let f = place(w, h, 16.0, Some(z));
+        assert!((f.ox + 960.0 - 300.0).abs() < 1e-9);
+        assert!((f.oy + 540.0 - 200.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_zoom_stops_at_the_scene_edges() {
+        let (w, h) = (1000.0, 600.0);
+        // Centred on the top-left corner: the corner sits `pad` in.
+        let f = place(w, h, 16.0, Some(Zoom { k: 1.0, cx: 0.0, cy: 0.0 }));
+        assert_eq!((f.ox, f.oy), (16.0, 16.0));
+        // Far past the bottom-right corner: that corner sits `pad` in.
+        let z = Zoom { k: 1.0, cx: 5000.0, cy: 5000.0 };
+        let f = place(w, h, 16.0, Some(z));
+        assert_eq!((f.ox, f.oy), (w - 1920.0 - 16.0, h - 1080.0 - 16.0));
+        // Clamping moves the centre to the edge, so panning back is immediate.
+        let c = z.clamped(w, h, 16.0);
+        assert_eq!(place(w, h, 16.0, Some(c)), f);
+        assert!((c.cx - (1920.0 + 16.0 - w / 2.0)).abs() < 1e-9);
+        // An axis the view holds is centred.
+        let f = place(3000.0, 600.0, 16.0, Some(Zoom { k: 1.0, cx: 0.0, cy: 540.0 }));
+        assert_eq!(f.ox, (3000.0 - 1920.0) / 2.0);
+    }
+
+    #[test]
     fn window_points_map_to_scene_pixels_and_back() {
         let v = ViewRect {
             x: 10.0,
             y: 40.0,
             w: 992.0,
             h: 572.0,
+            zoom: None,
         };
         let f = v.fit();
         // The scene's corners.
