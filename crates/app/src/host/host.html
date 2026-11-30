@@ -4,14 +4,19 @@
 <meta charset="utf-8">
 <title>scenemux</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #050608; }
+  :root { --stage: #0c0d0f; --ring: #3a3d45; --accent: #5b9dff; --err: #ff6a5c; --agent: #a98bff;
+    --fsh: 0 0 0 0 transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--stage); }
   iframe, #anno { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; border: 0;
     transform-origin: 0 0; pointer-events: none; }
   iframe { background: #000; }
-  /* The frame's edge in screen pixels, so it stays visible at any scale. */
+  /* The frame's ring in screen pixels, so it stays visible at any scale:
+     what the player is doing (annotating, a failed reload) or a hairline. */
   #edge { position: absolute; pointer-events: none; display: none;
-    box-shadow: 0 0 0 1px #ffffff59, 0 0 0 4px #00000080, 0 16px 60px #000000cc; }
-  #anno.drawing { background: #5b9dff0d; box-shadow: inset 0 0 0 3px #5b9dff; }
+    box-shadow: 0 0 0 1px var(--ring), var(--fsh); }
+  #edge.annotate { box-shadow: 0 0 0 2px var(--accent), var(--fsh); }
+  #edge.error { box-shadow: 0 0 0 2px var(--err), var(--fsh); }
+  #edge.agent { box-shadow: 0 0 0 2px var(--agent), var(--fsh); }
   .mark { position: absolute; box-sizing: border-box; border: 4px solid #ff2d6f; border-radius: 6px; }
   .mark.pt { width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; }
   .mark.live { border-style: dashed; }
@@ -168,7 +173,7 @@ async function mount(next, g) {
 // ---------- Marks ----------
 // What the app wants drawn: kept notes (shown on their frame), the hovered
 // note, the region being drawn and the pending one.
-let marks = { notes: [], hover: null, live: null, pending: null, drawing: false };
+let marks = { notes: [], hover: null, live: null, pending: null, drawing: false, ring: '' };
 function markHtml(r, label, cls = '') {
   if (!r) return '';
   const b = label ? `<b>${label}</b>` : '';
@@ -185,6 +190,7 @@ function renderMarks() {
   if (marks.pending) html += markHtml(marks.pending.rect, marks.pending.label);
   if (html !== marksHtml) { marksHtml = html; $('anno').innerHTML = html; }
   $('anno').classList.toggle('drawing', !!marks.drawing);
+  $('edge').className = marks.ring || '';
 }
 
 // ---------- Inspecting ----------
@@ -256,6 +262,7 @@ window.host = {
     postState();
   },
   marks(m) { marks = { ...marks, ...m }; renderMarks(); },
+  theme(vars) { for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v); },
   inspect(id, rect) {
     let lines = [], element = null;
     try { lines = (scene?.win.inspect?.(rect) ?? []).map(String); }

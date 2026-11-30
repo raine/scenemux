@@ -12,7 +12,7 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style,
     TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, hsla, point,
-    prelude::*, px, relative, rgb, rgba, size,
+    prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
@@ -766,7 +766,7 @@ impl Element for TextElement {
         let cursor_quad = if selected.is_empty() {
             Some(fill(
                 Bounds::new(origin + at, size(px(2.), lh)),
-                rgb(0x5b9dff),
+                crate::theme::current().accent,
             ))
         } else {
             let a = layout.position(selected.start);
@@ -778,7 +778,7 @@ impl Element for TextElement {
                 if x1 > x0 {
                     selection.push(fill(
                         Bounds::from_corners(origin + point(x0, y), origin + point(x1, y + lh)),
-                        rgba(0x5b9dff55),
+                        crate::theme::current().accent.opacity(0.33),
                     ));
                 }
                 y += lh;

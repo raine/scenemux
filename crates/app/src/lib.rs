@@ -16,6 +16,8 @@ mod scene_window;
 pub mod state;
 mod store;
 mod text_input;
+mod theme;
+mod ui;
 pub mod watch;
 mod webview;
 

@@ -82,6 +82,7 @@ fn run() -> Result<()> {
     });
     application.run(move |cx: &mut App| {
         Store::init(cx);
+        crate::theme::init(cx);
         cx.set_global(Windows::default());
         bind_keys(cx);
         set_menus(cx);
@@ -239,6 +240,9 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-/", ToggleHelp, player),
         KeyBinding::new("a", Annotate, player),
         KeyBinding::new("n", ToggleNotes, player),
+        KeyBinding::new("cmd-\\", ToggleNotes, None),
+        KeyBinding::new("home", GoToStart, player),
+        KeyBinding::new("t", TimeOnly, Some("Drawing && !TextInput")),
         KeyBinding::new("escape", Cancel, player),
         KeyBinding::new("enter", TimeOnly, Some("Drawing && !TextInput")),
         KeyBinding::new("enter", AttachNote, Some("NoteEditor")),

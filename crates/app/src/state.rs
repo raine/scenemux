@@ -35,6 +35,9 @@ fn data_dir_from(var: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Resu
     Ok(home.join("Library/Application Support/scenemux"))
 }
 
+/// The chat column's narrowest, default and widest width in points.
+pub const CHAT_WIDTH: (f32, f32, f32) = (340.0, 412.0, 560.0);
+
 /// Playback speeds offered.
 pub const SPEEDS: [f64; 4] = [0.25, 0.5, 1.0, 2.0];
 
@@ -50,6 +53,8 @@ pub struct ProjectState {
     pub window: Option<[f32; 2]>,
     /// Whether the side column is open.
     pub column: bool,
+    /// The chat column's width in points.
+    pub chat_width: f32,
     /// Kept annotations.
     pub notes: Vec<Annotation>,
     /// The scene's agent chat.
@@ -65,6 +70,7 @@ impl Default for ProjectState {
             loop_segment: None,
             window: None,
             column: true,
+            chat_width: CHAT_WIDTH.1,
             notes: vec![],
             chat: None,
         }
@@ -85,6 +91,11 @@ impl ProjectState {
         {
             self.window = None;
         }
+        self.chat_width = if self.chat_width.is_finite() {
+            self.chat_width.clamp(CHAT_WIDTH.0, CHAT_WIDTH.2)
+        } else {
+            CHAT_WIDTH.1
+        };
         self
     }
 }
@@ -196,6 +207,7 @@ mod tests {
             loop_segment: Some("intro".into()),
             window: Some([1200.0, 800.0]),
             column: false,
+            chat_width: 480.0,
             notes: vec![],
             chat: None,
         };

@@ -16,14 +16,12 @@ use engine::scene::Served;
 use engine::server::{LoadId, SceneServer};
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Focusable,
-    KeyContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Pixels,
     Point, SharedString, Subscription, Task, Window, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, actions, canvas, div, img, point, px, relative, rgb, rgba, size, svg,
+    WindowOptions, actions, point, px, size,
 };
 use serde_json::{Value, json};
 
-use crate::assets::icon;
 use crate::chat::feed::{self, Feed};
 use crate::chat::frame::SceneInfo;
 use crate::chat::host::{self as chat_host, FrameQuery, Host, Shown};
@@ -67,27 +65,12 @@ actions!(
     ]
 );
 
-/// The right column's width.
-const COLUMN_W: f32 = 420.0;
+/// The narrowest the player column gets: the transport at its most compact.
+const MIN_PLAYER_W: f32 = 736.0;
 /// How long the page may take to answer an inspect before the note is made
 /// without its lines.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub mod color {
-    pub const BG: u32 = 0x0b0c10;
-    pub const STAGE: u32 = 0x050608;
-    pub const PANEL: u32 = 0x121419;
-    pub const RAISED: u32 = 0x1b1e26;
-    pub const BUTTON: u32 = 0x242833;
-    pub const HOVER: u32 = 0x2f3441;
-    pub const BORDER: u32 = 0x2e323d;
-    pub const TEXT: u32 = 0xe6e8ee;
-    pub const MUTED: u32 = 0x8b90a0;
-    pub const ACCENT: u32 = 0x5b9dff;
-    pub const MARK: u32 = 0xff2d6f;
-    pub const ERROR: u32 = 0xff6b6b;
-}
-use color::*;
 
 #[derive(Clone, Debug)]
 pub struct Segment {
@@ -157,6 +140,15 @@ enum To {
     Chat,
 }
 
+/// An error for the status line.
+struct Banner {
+    /// The generation it belongs to, for closing it.
+    generation: u64,
+    headline: String,
+    sub: Option<String>,
+    detail: String,
+}
+
 /// A note waiting for the page's inspect answer.
 struct Commit {
     note: Annotation,
@@ -187,6 +179,14 @@ pub struct SceneWindow {
     page_up: bool,
 
     reload: Reload,
+    /// When the shown version finished loading.
+    loaded_at: Option<Instant>,
+    /// The scene's `inspect` lines at the paused time.
+    inspect_line: Option<SharedString>,
+    /// The monospace font family.
+    mono: SharedString,
+    /// The frame ring last sent to the page.
+    ring_sent: Cell<&'static str>,
     loads: HashMap<u64, LoadId>,
     watch: Option<Watch>,
     poll: Option<Task<()>>,
@@ -201,8 +201,14 @@ pub struct SceneWindow {
     pub notes: Vec<Annotation>,
     hover_note: Option<String>,
     hover_t: Option<f64>,
+    /// Where the last jump left from, for the return chip.
+    ret: Option<f64>,
     scrubbing: bool,
     column: bool,
+    /// The chat column's width, and the drag that is resizing it: the
+    /// pointer's x and the width when it started.
+    chat_w: f32,
+    chat_drag: Option<(Pixels, f32)>,
     help: Option<WindowHandle<help::Help>>,
     flash: Option<SharedString>,
     flash_task: Option<Task<()>>,
@@ -335,6 +341,10 @@ impl SceneWindow {
             cmd: 0,
             page_up: false,
             reload: Reload::default(),
+            loaded_at: None,
+            inspect_line: None,
+            mono: crate::theme::mono(cx),
+            ring_sent: Cell::new(""),
             loads: HashMap::new(),
             watch,
             poll: None,
@@ -346,8 +356,11 @@ impl SceneWindow {
             notes: state.notes,
             hover_note: None,
             hover_t: None,
+            ret: None,
             scrubbing: false,
             column: state.column,
+            chat_w: state.chat_width,
+            chat_drag: None,
             help: None,
             flash: None,
             flash_task: None,
@@ -435,6 +448,7 @@ impl SceneWindow {
                 let init =
                     json!({ "pad": PAD, "t": self.t, "speed": self.speed, "loop": self.loop_id });
                 self.command(&format!("init({init})"));
+                self.send_theme(cx);
                 self.start_load(cx);
             }
             "state" => {
@@ -481,6 +495,7 @@ impl SceneWindow {
     ) {
         if let Ready::Commit { .. } = self.reload.ready(generation) {
             self.meta = Some(parse_meta(v));
+            self.loaded_at = Some(Instant::now());
             self.dismissed = None;
             window.set_window_title(&self.title());
             self.send_marks();
@@ -691,6 +706,7 @@ impl SceneWindow {
 
     /// A chip in the chat was clicked: its time, with its region shown.
     fn show_chip(&mut self, t: f64, region: Option<Region>, cx: &mut Context<Self>) {
+        self.ret = Some(self.current_t());
         self.go_to(t, cx);
         self.highlight = region;
         self.send_marks();
@@ -717,14 +733,14 @@ impl SceneWindow {
         self.chat.update(cx, |c, cx| c.send_text(text, cx));
     }
 
-    /// The banner's text: the newest failed reload, or the shown scene's
-    /// errors, unless closed. `(headline, detail)`.
-    fn banner(&self) -> Option<(u64, String, String)> {
+    /// The error the status line shows: the newest failed load, or the
+    /// shown scene's errors, unless closed.
+    fn banner(&self) -> Option<Banner> {
         let describe = |list: Vec<&SceneError>| -> Option<String> {
             let first = list.iter().find(|e| e.kind != "load").or(list.first())?;
             let mut s = first.message.clone();
             if let Some(at) = first.location() {
-                s = format!("{s} ({at})");
+                s = format!("{s} · {at}");
             }
             let more = list.len().saturating_sub(1);
             if more > 0 {
@@ -738,12 +754,17 @@ impl SceneWindow {
             }
             let detail = describe(self.errors.of(f).collect())
                 .unwrap_or_else(|| "the scene didn't load".into());
-            let headline = if self.reload.shown().is_some() {
-                "Reload failed; showing the last version that loaded"
+            let (headline, sub) = if self.reload.shown().is_some() {
+                ("Reload failed", "showing the last version that loaded")
             } else {
-                "The scene didn't load"
+                ("Load failed", "no earlier version to show")
             };
-            return Some((f, headline.into(), detail));
+            return Some(Banner {
+                generation: f,
+                headline: headline.into(),
+                sub: Some(sub.into()),
+                detail,
+            });
         }
         let shown = self.reload.shown()?;
         if Some(shown) == self.dismissed {
@@ -757,7 +778,17 @@ impl SceneWindow {
         } else {
             format!("The scene raised {n} errors")
         };
-        Some((shown, headline, detail))
+        Some(Banner {
+            generation: shown,
+            headline,
+            sub: None,
+            detail,
+        })
+    }
+
+    /// The errors as the agent would get them, for the clipboard.
+    fn error_report(&self) -> String {
+        self.feed.with(|s| feed::report(&s.scene.errors, s.scene.generation, s.scene.failed))
     }
 
     // ---------- Playback ----------
@@ -952,8 +983,8 @@ impl SceneWindow {
             self.close_help(cx);
         } else if !matches!(self.mode, Mode::Watching) {
             self.stop_annotating(window, cx);
-        } else if self.dismissed != self.banner().map(|b| b.0) {
-            self.dismissed = self.banner().map(|b| b.0);
+        } else if self.dismissed != self.banner().map(|b| b.generation) {
+            self.dismissed = self.banner().map(|b| b.generation);
         }
         cx.notify();
     }
@@ -1012,6 +1043,41 @@ impl SceneWindow {
             "drawing": drawing,
         });
         self.eval(&format!("host.marks({marks})"));
+    }
+
+    /// The frame's ring: what the player is in the middle of.
+    fn ring(&self) -> &'static str {
+        if matches!(self.mode, Mode::Drawing { .. }) {
+            "annotate"
+        } else if self.reload.last_failure().is_some_and(|f| Some(f) != self.dismissed) {
+            "error"
+        } else {
+            ""
+        }
+    }
+
+    /// The theme's colours for the page: the letterbox and the frame's ring.
+    fn send_theme(&self, cx: &App) {
+        let t = crate::theme::theme(cx);
+        let css = crate::theme::Theme::css;
+        let vars = json!({
+            "--stage": css(t.stage),
+            "--ring": css(t.frame_ring),
+            "--accent": css(t.accent),
+            "--err": css(t.err),
+            "--agent": css(t.agent),
+            "--fsh": if t.dark { "0 0 0 0 transparent" } else { "0 2px 12px rgba(0,0,0,.12)" },
+        });
+        self.eval(&format!("host.theme({vars})"));
+    }
+
+    /// Sends the frame's ring when it changed.
+    fn sync_ring(&self) {
+        let ring = self.ring();
+        if self.page_up && ring != self.ring_sent.get() {
+            self.ring_sent.set(ring);
+            self.eval(&format!("host.marks({})", json!({ "ring": ring })));
+        }
     }
 
     /// Makes the note in the editor: asks the page what's under its region,
@@ -1204,6 +1270,7 @@ impl SceneWindow {
             loop_segment: self.loop_id.clone(),
             window: self.size,
             column: self.column,
+            chat_width: self.chat_w,
             notes: self.notes.clone(),
             chat: Some(self.chat.read(cx).record.clone()).filter(|r| r.started()),
         }
@@ -1308,811 +1375,10 @@ impl Focusable for SceneWindow {
     }
 }
 
-// ---------- Rendering ----------
-
-fn icon_button(id: impl Into<SharedString>, name: &str, active: bool) -> gpui::Stateful<gpui::Div> {
-    let id: SharedString = id.into();
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_1()
-        .flex_none()
-        .h(px(26.))
-        .min_w(px(28.))
-        .px_1p5()
-        .rounded_md()
-        .bg(rgb(if active { 0x24406b } else { BUTTON }))
-        .hover(|s| s.bg(rgb(HOVER)))
-        .cursor_pointer()
-        .text_color(rgb(TEXT))
-        .child(
-            svg()
-                .path(icon(name))
-                .flex_none()
-                .size(px(14.))
-                .text_color(rgb(if active { ACCENT } else { TEXT })),
-        )
-}
-
-fn text_button(
-    id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
-    primary: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let id: SharedString = id.into();
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .flex_none()
-        .h(px(26.))
-        .px_2()
-        .rounded_md()
-        .bg(rgb(if primary { 0x2c5fb0 } else { BUTTON }))
-        .hover(move |s| s.bg(rgb(if primary { 0x3a72cc } else { HOVER })))
-        .cursor_pointer()
-        .text_color(rgb(TEXT))
-        .child(label.into())
-}
-
-fn muted(s: impl Into<SharedString>) -> gpui::Div {
-    div().text_color(rgb(MUTED)).child(s.into())
-}
-
-impl SceneWindow {
-    fn render_track(&self, t: f64, cx: &mut Context<Self>) -> impl IntoElement {
-        let track_cell = self.track.clone();
-        let dur = self.meta.as_ref().map_or(1.0, |m| m.duration.max(0.001));
-        let frac = |x: f64| relative((x / dur).clamp(0.0, 1.0) as f32);
-        let current = self.segment_at(t).map(|s| s.id.clone());
-        let mut track = div()
-            .id("track")
-            .relative()
-            .h(px(30.))
-            .w_full()
-            .bg(rgb(RAISED))
-            .rounded_md()
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    window.focus(&this.focus, cx);
-                    if e.click_count == 2
-                        && let Some(t) = this.time_at(e.position.x)
-                    {
-                        let id = this.segment_at(t).map(|s| s.id.clone());
-                        this.toggle_loop_of(id, cx);
-                        return;
-                    }
-                    this.scrubbing = true;
-                    this.scrub_to(e.position.x, cx);
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                this.hover_t = this.time_at(e.position.x);
-                cx.notify();
-            }))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !hovered {
-                    this.hover_t = None;
-                    cx.notify();
-                }
-            }))
-            .child(
-                canvas(move |b, _, _| track_cell.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            );
-        if let Some(m) = &self.meta {
-            for s in &m.segments {
-                let looped = self.loop_id.as_ref() == Some(&s.id);
-                let here = current.as_ref() == Some(&s.id);
-                track = track.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(frac(s.start))
-                        .w(relative(((s.end - s.start) / dur).max(0.0) as f32))
-                        .border_r_1()
-                        .border_color(rgb(BG))
-                        .when(looped, |d| {
-                            d.bg(rgba(0x5b9dff33)).border_1().border_color(rgb(ACCENT))
-                        })
-                        .overflow_hidden()
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .text_xs()
-                        .text_color(rgb(if here { TEXT } else { MUTED }))
-                        .child(SharedString::from(s.name().to_string())),
-                );
-            }
-        }
-        track = track.child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(frac(t))
-                .rounded_l_md()
-                .bg(rgba(0x5b9dff26)),
-        );
-        for n in &self.notes {
-            let hovered = self.hover_note.as_ref() == Some(&n.id);
-            track = track.child(
-                div()
-                    .absolute()
-                    .bottom(px(2.))
-                    .left(frac(n.t))
-                    .ml(px(-3.))
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(rgb(if hovered { TEXT } else { MARK })),
-            );
-        }
-        if let Some(h) = self.hover_t {
-            track = track.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(frac(h))
-                    .w(px(1.))
-                    .bg(rgba(0xffffff40)),
-            );
-        }
-        track.child(
-            div()
-                .absolute()
-                .top(px(-3.))
-                .bottom(px(-3.))
-                .left(frac(t))
-                .ml(px(-1.))
-                .w(px(2.))
-                .bg(rgb(ACCENT)),
-        )
-    }
-
-    fn render_controls(&self, t: f64, cx: &mut Context<Self>) -> impl IntoElement {
-        let fps = self.fps();
-        let dur = self.meta.as_ref().map_or(0.0, |m| m.duration);
-        let seg = self.segment_at(t).map(|s| s.name().to_string());
-        let mut speeds = div().flex().gap_0p5();
-        for s in SPEEDS {
-            speeds = speeds.child(
-                text_button(
-                    SharedString::from(format!("speed-{s}")),
-                    format!("{s}×"),
-                    false,
-                )
-                .when(s == self.speed, |b| {
-                    b.bg(rgb(0x24406b)).text_color(rgb(ACCENT))
-                })
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_speed(s, cx))),
-            );
-        }
-        let notes_label = if self.notes.is_empty() {
-            "Notes".to_string()
-        } else {
-            format!("Notes {}", self.notes.len())
-        };
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .gap_y_1()
-            .text_sm()
-            .child(
-                div()
-                    .flex()
-                    .gap_0p5()
-                    .child(icon_button("prevseg", "prevseg", false).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.jump_segment(-1, cx)),
-                    ))
-                    .child(
-                        icon_button("back", "back", false).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.step(-1.0, cx)),
-                        ),
-                    )
-                    .child(
-                        icon_button("play", if self.playing { "pause" } else { "play" }, false)
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.toggle_play(&TogglePlay, w, cx)
-                            })),
-                    )
-                    .child(
-                        icon_button("fwd", "fwd", false).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.step(1.0, cx)),
-                        ),
-                    )
-                    .child(icon_button("nextseg", "nextseg", false).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.jump_segment(1, cx)),
-                    )),
-            )
-            .child(div().font_family("Menlo").text_xs().child(format!(
-                "{} / {}",
-                clock(t),
-                clock(dur)
-            )))
-            .child(
-                div()
-                    .font_family("Menlo")
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(format!("f{}", (t * fps).round() as i64)),
-            )
-            .children(seg.map(|s| {
-                div()
-                    .px_2()
-                    .py_0p5()
-                    .rounded_md()
-                    .bg(rgb(RAISED))
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(s)
-            }))
-            .child(div().flex_1())
-            .child(
-                icon_button(
-                    "annotate",
-                    "annotate",
-                    matches!(self.mode, Mode::Drawing { .. }),
-                )
-                .child("Annotate")
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, w, cx| this.annotate(&Annotate, w, cx)),
-                ),
-            )
-            .child(
-                icon_button("notesbtn", "notes", self.column)
-                    .child(notes_label)
-                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                        this.toggle_notes(&ToggleNotes, w, cx)
-                    })),
-            )
-            .child(
-                icon_button("loop", "loop", self.loop_id.is_some())
-                    .child("Loop")
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_loop_of(None, cx)),
-                    ),
-            )
-            .child(speeds)
-            .child(
-                text_button("helpbtn", "?", false)
-                    .when(self.help.is_some(), |b| b.bg(rgb(0x24406b)))
-                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                        this.toggle_help(&ToggleHelp, w, cx)
-                    })),
-            )
-    }
-
-    /// The strip between the scene and the bar: what to do while
-    /// annotating, or the error banner.
-    fn render_strip(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if let Mode::Drawing { .. } = self.mode {
-            return Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py_1p5()
-                    .bg(rgb(0x14243d))
-                    .text_sm()
-                    .child(div().text_color(rgb(ACCENT)).child("Annotating"))
-                    .child(muted("Drag a region or click a point on the scene · ↵ for the time only · esc cancels"))
-                    .child(div().flex_1())
-                    .child(text_button("timeonly", "Just the time", false).on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.time_only(&TimeOnly, w, cx))))
-                    .into_any_element(),
-            );
-        }
-        let (generation, headline, detail) = self.banner()?;
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_4()
-                .py_1p5()
-                .bg(rgb(0x3a1518))
-                .text_sm()
-                .child(div().text_color(rgb(ERROR)).flex_none().child(headline))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(rgb(TEXT))
-                        .child(detail),
-                )
-                .when(!self.chat.read(cx).busy(), |d| {
-                    d.child(text_button("senderrors", "Send to agent", true).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.send_errors(cx)),
-                    ))
-                })
-                .child(text_button("dismiss", "✕", false).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        this.dismissed = Some(generation);
-                        cx.notify();
-                    },
-                )))
-                .into_any_element(),
-        )
-    }
-
-    fn render_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut col = div()
-            .w(px(COLUMN_W))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(PANEL))
-            .border_l_1()
-            .border_color(rgb(BORDER))
-            .text_sm()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .h(px(40.))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .child("Notes")
-                    .child(muted(if self.notes.is_empty() {
-                        String::new()
-                    } else {
-                        self.notes.len().to_string()
-                    }))
-                    .child(div().flex_1())
-                    // Every flash comes from the column. In the bar it would
-                    // wrap the transport onto a second line and resize the
-                    // scene.
-                    .children(self.flash.clone().map(|f| {
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(rgb(ACCENT))
-                            .child(f)
-                    }))
-                    .child(text_button("closecol", "✕", false).on_click(cx.listener(
-                        |this, _: &ClickEvent, w, cx| this.toggle_notes(&ToggleNotes, w, cx),
-                    ))),
-            );
-
-        if let Mode::Editing { region } = &self.mode {
-            let t = round3(self.t);
-            let mut meta = format!("{} · frame {}", clock(t), (t * self.fps()).round() as i64);
-            if let Some(s) = self.segment_at(t) {
-                meta = format!("{meta} · {}", s.name());
-            }
-            meta = format!("{meta} · {}", notes::region_text(region.as_ref()));
-            col = col.child(
-                div()
-                    .key_context("NoteEditor")
-                    .on_action(cx.listener(|this, _: &CopyNote, w, cx| this.commit(To::Copy, w, cx)))
-                    .on_action(cx.listener(|this, _: &AddNote, w, cx| this.commit(To::Keep, w, cx)))
-                    .on_action(cx.listener(|this, _: &AttachNote, w, cx| this.commit(To::Chat, w, cx)))
-                    .on_action(cx.listener(Self::cancel))
-                    .m_3()
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .rounded_lg()
-                    .bg(rgb(RAISED))
-                    .border_1()
-                    .border_color(rgb(MARK))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(meta))
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(BG))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .child(self.input.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .justify_end()
-                            .child(
-                                text_button("ecancel", "Cancel", false).on_click(cx.listener(
-                                    |this, _: &ClickEvent, w, cx| this.stop_annotating(w, cx),
-                                )),
-                            )
-                            .child(text_button("eadd", "Keep ⇧⌘↵", false).on_click(
-                                cx.listener(|this, _: &ClickEvent, w, cx| {
-                                    this.commit(To::Keep, w, cx)
-                                }),
-                            ))
-                            .child(text_button("ecopy", "Copy ⌘↵", false).on_click(
-                                cx.listener(|this, _: &ClickEvent, w, cx| {
-                                    this.commit(To::Copy, w, cx)
-                                }),
-                            ))
-                            .child(text_button("echat", "To chat ↵", true).on_click(
-                                cx.listener(|this, _: &ClickEvent, w, cx| {
-                                    this.commit(To::Chat, w, cx)
-                                }),
-                            )),
-                    ),
-            );
-        }
-
-        let mut list = div()
-            .id("notelist")
-            .flex_none()
-            .max_h(px(240.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3();
-        if self.notes.is_empty() && !matches!(self.mode, Mode::Editing { .. }) {
-            list = list.child(muted("Press A to annotate the frame: drag a region, click a point, or press ↵ for the time only."));
-        }
-        for (i, n) in self.notes.iter().enumerate() {
-            let id = n.id.clone();
-            let hover_id = n.id.clone();
-            let (del_id, copy_id) = (n.id.clone(), n.id.clone());
-            let t = n.t;
-            let head = format!(
-                "{}. {}{}",
-                i + 1,
-                clock(n.t),
-                n.segment
-                    .as_deref()
-                    .map(|s| format!(" · {s}"))
-                    .unwrap_or_default()
-            );
-            let thumb = match &n.shot.status {
-                ShotStatus::Done => Some(
-                    img(n.shot.path.clone())
-                        .w_full()
-                        .max_h(px(160.))
-                        .object_fit(ObjectFit::Contain)
-                        .rounded_md()
-                        .into_any_element(),
-                ),
-                ShotStatus::Rendering => Some(
-                    muted("Rendering the screenshot…")
-                        .text_xs()
-                        .into_any_element(),
-                ),
-                ShotStatus::Failed { error } => Some(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(ERROR))
-                        .child(format!("No screenshot: {error}"))
-                        .into_any_element(),
-                ),
-            };
-            let hovered = self.hover_note.as_ref() == Some(&n.id);
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("note-{id}")))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .bg(rgb(if hovered { HOVER } else { RAISED }))
-                    .cursor_pointer()
-                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        let next = h.then(|| hover_id.clone());
-                        if *h || this.hover_note.as_ref() == Some(&hover_id) {
-                            this.hover_note = next;
-                            this.send_marks();
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        window.focus(&this.focus, cx);
-                        if this.playing {
-                            this.toggle_play(&TogglePlay, window, cx);
-                        }
-                        if this.loop_id.is_some() {
-                            let (a, b) = this.range();
-                            if t < a || t > b {
-                                this.set_loop(None);
-                            }
-                        }
-                        this.seek(t);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().text_xs().text_color(rgb(MARK)).child(head))
-                            .child(div().flex_1())
-                            .child(
-                                text_button(
-                                    SharedString::from(format!("copy-{id}")),
-                                    "Copy",
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        if let Some((i, n)) = this
-                                            .notes
-                                            .iter()
-                                            .enumerate()
-                                            .find(|(_, n)| n.id == copy_id)
-                                        {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                notes::copy_one(n, Some(i), &this.scene),
-                                            ));
-                                            this.show_flash("Copied the note", cx);
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(
-                                text_button(SharedString::from(format!("del-{id}")), "✕", false)
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.delete_note(&del_id, cx);
-                                    })),
-                            ),
-                    )
-                    .child(div().child(n.text.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(notes::region_text(n.region.as_ref())),
-                    )
-                    .children(thumb),
-            );
-        }
-        col = col.child(list);
-        if !self.notes.is_empty() {
-            col = col.child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
-                    .child(text_button("nclear", "Clear", false).on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| {
-                            this.notes.clear();
-                            this.hover_note = None;
-                            this.send_marks();
-                            this.persist(cx);
-                            cx.notify();
-                        },
-                    )))
-                    .child(div().flex_1())
-                    .child(
-                        text_button("ncopy", "Copy all for the agent", true).on_click(cx.listener(
-                            |this, _: &ClickEvent, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(notes::copy_all(
-                                    &this.notes,
-                                    &this.scene,
-                                )));
-                                this.show_flash(&format!("Copied {} notes", this.notes.len()), cx);
-                            },
-                        )),
-                    ),
-            );
-        }
-        col.child(div().flex_1().min_h_0().child(self.chat.clone()))
-    }
-}
-
-impl Render for SceneWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.current_t();
-        if self.playing {
-            window.request_animation_frame();
-        }
-        let this = cx.entity();
-        let slot = self.slot.clone();
-        let web = self.web.clone();
-        let bar_cell = self.bar.clone();
-        let drawing = matches!(self.mode, Mode::Drawing { .. });
-
-        // The scene's slot: GPUI lays it out and the webview follows it.
-        let scene_slot = div()
-            .id("slot")
-            .flex_1()
-            .min_h_0()
-            .relative()
-            .bg(rgb(STAGE))
-            .when(drawing, |d| d.cursor(CursorStyle::Crosshair))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                    if !matches!(this.mode, Mode::Editing { .. }) {
-                        window.focus(&this.focus, cx);
-                    }
-                    if let Mode::Drawing { drag } = &mut this.mode {
-                        *drag = Some((e.position, e.position));
-                        this.send_marks();
-                    }
-                }),
-            )
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        // WebKit sizes its content in whole points; snap
-                        // outward so a fractional layout never leaves an
-                        // uncovered sliver.
-                        let r = snap_out(
-                            f64::from(bounds.origin.x),
-                            f64::from(bounds.origin.y),
-                            f64::from(bounds.size.width),
-                            f64::from(bounds.size.height),
-                        );
-                        slot.set(ViewRect {
-                            x: r.0,
-                            y: r.1,
-                            w: r.2,
-                            h: r.3,
-                        });
-                        if let Some(w) = &web {
-                            w.set_frame(r);
-                        }
-                    },
-                    move |_, _, window, _| {
-                        let on_move = this.clone();
-                        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                            if phase != gpui::DispatchPhase::Bubble
-                                || e.pressed_button != Some(MouseButton::Left)
-                            {
-                                return;
-                            }
-                            on_move.update(cx, |this, cx| {
-                                if this.scrubbing {
-                                    this.scrub_to(e.position.x, cx);
-                                } else if let Mode::Drawing { drag: Some((a, _)) } = this.mode {
-                                    this.mode = Mode::Drawing {
-                                        drag: Some((a, e.position)),
-                                    };
-                                    this.send_marks();
-                                }
-                            });
-                        });
-                        let on_up = this.clone();
-                        window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
-                            if phase != gpui::DispatchPhase::Bubble {
-                                return;
-                            }
-                            on_up.update(cx, |this, cx| {
-                                this.scrubbing = false;
-                                if let Some(region) = this.drag_region() {
-                                    this.open_editor(Some(region), window, cx);
-                                }
-                            });
-                        });
-                    },
-                )
-                .absolute()
-                .size_full(),
-            );
-
-        let bar = div()
-            .relative()
-            .flex_none()
-            .px_4()
-            .pt_3()
-            .pb_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(rgb(PANEL))
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .child(
-                canvas(move |b, _, _| bar_cell.set(b), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
-            )
-            .child(self.render_track(t, cx))
-            .child(self.render_controls(t, cx));
-        // Under the track, over the controls: never over the scene.
-        let tip = self.hover_t.map(|h| {
-            let tb = self.track.get();
-            let bb = self.bar.get();
-            let dur = self.meta.as_ref().map_or(1.0, |m| m.duration.max(0.001));
-            let x = tb.origin.x - bb.origin.x + tb.size.width * (h / dur) as f32;
-            let label = match self.segment_at(h) {
-                Some(s) => format!("{} · {}", clock(h), s.name()),
-                None => clock(h),
-            };
-            div()
-                .absolute()
-                .top(tb.origin.y - bb.origin.y + tb.size.height + px(4.))
-                .left((x - px(60.)).max(px(4.)))
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .bg(rgb(0x000000))
-                .border_1()
-                .border_color(rgb(BORDER))
-                .text_xs()
-                .child(label)
-        });
-        let bar = bar.children(tip);
-
-        let mut key_context = KeyContext::default();
-        key_context.add("Player");
-        if drawing {
-            key_context.add("Drawing");
-        }
-        div()
-            .id("root")
-            .key_context(key_context)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(Self::toggle_play))
-            .on_action(cx.listener(|this, _: &StepBack, _, cx| this.step(-1.0, cx)))
-            .on_action(cx.listener(|this, _: &StepFwd, _, cx| this.step(1.0, cx)))
-            .on_action(cx.listener(|this, _: &StepBackSec, _, cx| {
-                let f = this.fps();
-                this.step(-f, cx)
-            }))
-            .on_action(cx.listener(|this, _: &StepFwdSec, _, cx| {
-                let f = this.fps();
-                this.step(f, cx)
-            }))
-            .on_action(cx.listener(|this, _: &PrevSegment, _, cx| this.jump_segment(-1, cx)))
-            .on_action(cx.listener(|this, _: &NextSegment, _, cx| this.jump_segment(1, cx)))
-            .on_action(cx.listener(|this, _: &ToggleLoop, _, cx| this.toggle_loop_of(None, cx)))
-            .on_action(cx.listener(|this, _: &GoToStart, _, cx| {
-                this.seek(0.0);
-                cx.notify();
-            }))
-            .on_action(cx.listener(Self::toggle_help))
-            .on_action(cx.listener(Self::annotate))
-            .on_action(cx.listener(Self::toggle_notes))
-            .on_action(cx.listener(Self::cancel))
-            .on_action(cx.listener(Self::time_only))
-            .on_action(cx.listener(|this, _: &ReloadScene, _, cx| {
-                if this.page_up {
-                    this.start_load(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                this.persist(cx);
-                window.remove_window();
-            }))
-            .on_action(cx.listener(|_, _: &ToggleFullScreen, window, _| window.toggle_fullscreen()))
-            .size_full()
-            .flex()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_sm()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(scene_slot)
-                    .children(self.render_strip(cx))
-                    .child(bar),
-            )
-            .when(self.column, |d| d.child(self.render_column(cx)))
-    }
-}
+mod chrome;
+mod column;
+mod timeline;
+mod transport;
 
 /// Opens a window for a scene. `server` serves its root.
 pub fn open(served: Served, cx: &mut App) -> anyhow::Result<WindowHandle<SceneWindow>> {
@@ -2125,7 +1391,12 @@ pub fn open(served: Served, cx: &mut App) -> anyhow::Result<WindowHandle<SceneWi
     let handle = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::centered(content, cx)),
-            window_min_size: Some(size(px(720.), px(420.))),
+            window_min_size: Some(size(px(MIN_PLAYER_W), px(520.))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: None,
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(13.), px(13.))),
+            }),
             focus: true,
             show: true,
             ..Default::default()

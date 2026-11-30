@@ -1,0 +1,183 @@
+//! Controls shared by the window and the chat: buttons, icon buttons,
+//! keycaps, segmented controls, chips.
+
+use gpui::prelude::*;
+use gpui::{Div, FontWeight, Hsla, SharedString, Stateful, div, px, svg};
+
+use crate::assets;
+use crate::theme::{Theme, text};
+
+pub fn icon(name: &str, size: f32, color: Hsla) -> gpui::Svg {
+    svg()
+        .path(assets::icon(name))
+        .flex_none()
+        .size(px(size))
+        .text_color(color)
+}
+
+fn base(id: impl Into<SharedString>) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .cursor_default()
+}
+
+/// A bordered 26 px button.
+pub fn btn(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    let hover = t.raise2;
+    base(id)
+        .h(px(26.))
+        .px(px(10.))
+        .gap(px(6.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(t.line2)
+        .bg(t.raise)
+        .text_color(t.tx)
+        .text_size(text::control())
+        .font_weight(FontWeight::MEDIUM)
+        .hover(move |s| s.bg(hover))
+}
+
+/// A 22 px bordered button.
+pub fn btn_sm(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    btn(id, t).h(px(22.)).px(px(8.)).text_size(text::meta())
+}
+
+/// A borderless button that shows its background on hover.
+pub fn ghost(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    let (hover, tx) = (t.raise2, t.tx);
+    base(id)
+        .h(px(26.))
+        .px(px(8.))
+        .gap(px(6.))
+        .rounded(px(6.))
+        .text_color(t.tx2)
+        .text_size(text::control())
+        .font_weight(FontWeight::MEDIUM)
+        .hover(move |s| s.bg(hover).text_color(tx))
+}
+
+/// The solid accent button: the one action a surface is for.
+pub fn primary(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    let fill = t.accent_fill;
+    btn(id, t)
+        .bg(fill)
+        .border_color(fill)
+        .text_color(gpui::white())
+        .hover(move |s| s.bg(fill.opacity(0.9)))
+}
+
+/// A solid red button.
+pub fn danger(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
+    let fill = t.err_fill;
+    btn(id, t)
+        .bg(fill)
+        .border_color(fill)
+        .text_color(gpui::white())
+        .hover(move |s| s.bg(fill.opacity(0.9)))
+}
+
+/// A 28×26 icon button.
+pub fn ib(id: impl Into<SharedString>, name: &str, t: &Theme) -> Stateful<Div> {
+    icon_button(id, name, t).w(px(28.)).h(px(26.))
+}
+
+/// A 22×22 icon button.
+pub fn ib_sm(id: impl Into<SharedString>, name: &str, t: &Theme) -> Stateful<Div> {
+    icon_button(id, name, t).size(px(22.))
+}
+
+fn icon_button(id: impl Into<SharedString>, name: &str, t: &Theme) -> Stateful<Div> {
+    let (hover, tx) = (t.raise2, t.tx);
+    base(id)
+        .group("ib")
+        .rounded(px(6.))
+        .text_color(t.tx2)
+        .hover(move |s| s.bg(hover).text_color(tx))
+        .child(hover_icon(name, 14., t.tx2, tx, "ib"))
+}
+
+/// An icon that brightens while `group` is hovered.
+pub fn hover_icon(name: &str, size: f32, color: Hsla, hover: Hsla, group: &str) -> gpui::Svg {
+    icon(name, size, color).group_hover(SharedString::from(group.to_string()), move |s| {
+        s.text_color(hover)
+    })
+}
+
+/// A keycap label such as `A` or `⌘↵`.
+pub fn keycap(label: impl Into<SharedString>, t: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(16.))
+        .min_w(px(16.))
+        .px(px(4.))
+        .rounded(px(4.))
+        .bg(t.raise2)
+        .text_color(t.tx2)
+        .text_size(text::micro())
+        .font_weight(FontWeight::NORMAL)
+        .child(label.into())
+}
+
+/// A keycap on a solid accent fill.
+pub fn keycap_on_fill(label: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(px(16.))
+        .min_w(px(16.))
+        .px(px(4.))
+        .rounded(px(4.))
+        .bg(gpui::white().opacity(0.18))
+        .text_color(gpui::white())
+        .text_size(text::micro())
+        .font_weight(FontWeight::NORMAL)
+        .child(label.into())
+}
+
+/// A segmented control's frame; add [`seg_item`]s.
+pub fn segmented(t: &Theme, h: f32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .h(px(h))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(t.line2)
+        .bg(t.raise)
+        .overflow_hidden()
+}
+
+pub fn seg_item(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+    first: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    let (hover, tx) = (t.raise2, t.tx);
+    base(id)
+        .h_full()
+        .px(px(7.))
+        .text_size(text::meta())
+        .font_weight(FontWeight::MEDIUM)
+        .when(!first, |d| d.border_l_1().border_color(t.line))
+        .when(on, |d| d.bg(t.raise2).text_color(t.tx))
+        .when(!on, |d| d.text_color(t.tx2).hover(move |s| s.text_color(tx).bg(hover)))
+        .child(label.into())
+}
+
+/// A 1 px vertical divider.
+pub fn vsep(t: &Theme, h: f32) -> Div {
+    div().flex_none().w(px(1.)).h(px(h)).bg(t.line)
+}

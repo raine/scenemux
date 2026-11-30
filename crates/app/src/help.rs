@@ -1,9 +1,9 @@
 //! The keyboard shortcuts, in a popup window above the bar.
 
 use gpui::prelude::*;
-use gpui::{Context, Pixels, Size, Window, div, px, rgb, size};
+use gpui::{Context, Pixels, Size, Window, div, px, size};
 
-use crate::scene_window::color::*;
+use crate::theme::current;
 
 pub const KEYS: &[(&str, &str)] = &[
     ("space", "Play / pause"),
@@ -39,11 +39,11 @@ impl Render for Help {
             .p_3()
             .flex()
             .flex_col()
-            .bg(rgb(PANEL))
+            .bg(current().panel)
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(current().line)
             .rounded_lg()
-            .text_color(rgb(TEXT))
+            .text_color(current().tx)
             .text_xs()
             .children(KEYS.iter().map(|(k, what)| {
                 div()
@@ -56,12 +56,12 @@ impl Render for Help {
                             div()
                                 .px_1p5()
                                 .rounded_sm()
-                                .bg(rgb(BUTTON))
+                                .bg(current().raise2)
                                 .font_family("Menlo")
                                 .child(*k),
                         ),
                     )
-                    .child(div().text_color(rgb(MUTED)).child(*what))
+                    .child(div().text_color(current().tx3).child(*what))
             }))
     }
 }

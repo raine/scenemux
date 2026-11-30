@@ -1,0 +1,293 @@
+//! The transport row: the time on the left, stepping and play in the middle,
+//! loop, speed and Annotate on the right. Under narrow windows it drops
+//! detail in steps rather than wrapping.
+
+use gpui::{ClickEvent, Div, FontWeight, MouseButton, canvas, div, px};
+
+use super::*;
+use crate::theme::{Theme, text};
+use crate::ui;
+
+pub const TRANSPORT_H: f32 = 44.0;
+
+/// `0:09.50`: minutes, seconds and hundredths.
+pub fn tc(t: f64) -> String {
+    let cs = (t.max(0.0) * 100.0).round() as i64;
+    format!("{}:{:02}.{:02}", cs / 6000, cs / 100 % 60, cs % 100)
+}
+
+/// How much the transport leaves out to fit: Annotate loses its label,
+/// then speed becomes one cycling button, then the segment name goes.
+fn compaction(width: f32) -> u8 {
+    match width {
+        w if w >= 1120.0 => 0,
+        w if w >= 1000.0 => 1,
+        w if w >= 870.0 => 2,
+        _ => 3,
+    }
+}
+
+impl SceneWindow {
+    /// The transport and the timeline under the stage, as one surface.
+    pub(super) fn render_bands(&self, now: f64, t: &Theme, cx: &mut Context<Self>) -> Div {
+        let bar_cell = self.bar.clone();
+        let inert = self.meta.is_none();
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(t.panel)
+            .when(inert, |d| d.opacity(0.35))
+            .child(
+                canvas(move |b, _, _| bar_cell.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(self.render_transport(now, t, cx))
+            .child(self.render_timeline(now, t, cx))
+            .children(self.render_hover_tip(t))
+    }
+
+    fn render_transport(&self, now: f64, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let level = compaction(f32::from(self.bar.get().size.width));
+        let fps = self.fps();
+        let dur = self.meta.as_ref().map_or(0.0, |m| m.duration);
+        let has_segments = self.meta.as_ref().is_some_and(|m| !m.segments.is_empty());
+        let seg = self.segment_at(now).map(|s| {
+            let n = self
+                .meta
+                .as_ref()
+                .and_then(|m| m.segments.iter().position(|x| x.id == s.id))
+                .unwrap_or(0);
+            format!("{:02} · {}", n + 1, s.name())
+        });
+
+        let left = div()
+            .flex_1()
+            .flex_basis(px(0.))
+            .min_w_0()
+            .flex()
+            .items_baseline()
+            .gap(px(8.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(text::timecode())
+                    .font_weight(FontWeight::MEDIUM)
+                    .font_family(self.mono.clone())
+                    .child(tc(now)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(text::control())
+                    .text_color(t.tx3)
+                    .child(format!("/ {}", tc(dur))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pl(px(9.))
+                    .border_l_1()
+                    .border_color(t.line)
+                    .text_size(text::control())
+                    .text_color(t.tx2)
+                    .child(format!("f {}", (now * fps).round() as i64)),
+            )
+            .when(level < 3, |d| {
+                d.children(seg.map(|s| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .pl(px(9.))
+                        .border_l_1()
+                        .border_color(t.line)
+                        .text_size(text::control())
+                        .text_color(t.tx2)
+                        .child(s)
+                }))
+            })
+            .children(self.ret.map(|back| {
+                ui::btn("ret", t)
+                    .h(px(20.))
+                    .pl(px(5.))
+                    .pr(px(7.))
+                    .gap(px(4.))
+                    .rounded_full()
+                    .text_size(text::meta())
+                    .font_weight(FontWeight::NORMAL)
+                    .child(ui::icon("back", 12., t.tx2))
+                    .child(tc(back))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.ret = None;
+                        this.seek(back);
+                        cx.notify();
+                    }))
+            }));
+
+        let gap = || div().flex_none().w(px(8.));
+        let mid = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .px(px(8.))
+            .when(has_segments, |d| {
+                d.child(ui::ib("prevseg", "segPrevF", t).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.jump_segment(-1, cx)),
+                ))
+                .child(gap())
+            })
+            .child(ui::ib("secb", "secB", t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let f = this.fps();
+                this.step(-f, cx)
+            })))
+            .child(
+                ui::ib("back", "chevL", t)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(-1.0, cx))),
+            )
+            .child(
+                div()
+                    .id("play")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w(px(34.))
+                    .h(px(30.))
+                    .mx(px(6.))
+                    .rounded(px(6.))
+                    .bg(t.tx)
+                    .hover(|s| s.opacity(0.9))
+                    .child(ui::icon(if self.playing { "pause" } else { "play" }, 14., t.panel))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, w, cx| this.toggle_play(&TogglePlay, w, cx)),
+                    ),
+            )
+            .child(
+                ui::ib("fwd", "chevR", t)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(1.0, cx))),
+            )
+            .child(ui::ib("secf", "secF", t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                let f = this.fps();
+                this.step(f, cx)
+            })))
+            .when(has_segments, |d| {
+                d.child(gap()).child(ui::ib("nextseg", "segNextF", t).on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.jump_segment(1, cx)),
+                ))
+            });
+
+        let right = div()
+            .flex_1()
+            .flex_basis(px(0.))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .child(self.render_loop_button(t, cx))
+            .child(self.render_speed(level >= 2, t, cx))
+            .child(ui::vsep(t, 18.))
+            .child(self.render_annotate_button(level >= 1, t, cx));
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(TRANSPORT_H))
+            .px(px(16.))
+            .child(left)
+            .child(mid)
+            .child(right)
+    }
+
+    fn render_loop_button(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let looped = self
+            .loop_id
+            .as_ref()
+            .and_then(|id| self.meta.as_ref()?.segments.iter().find(|s| &s.id == id))
+            .map(|s| s.name().to_string());
+        let on = looped.is_some();
+        let label = looped.unwrap_or_else(|| {
+            if self.meta.as_ref().is_some_and(|m| m.segments.is_empty()) {
+                "Whole scene".into()
+            } else {
+                "Loop".into()
+            }
+        });
+        let (accent, accent_bg) = (t.accent, t.accent_bg);
+        ui::ghost("loop", t)
+            .flex_shrink(1.)
+            .min_w_0()
+            .when(on, |d| d.bg(accent_bg).text_color(accent).hover(move |s| s.bg(accent_bg).text_color(accent)))
+            .child(ui::icon("loop", 14., if on { t.accent } else { t.tx2 }))
+            .child(div().min_w_0().truncate().child(label))
+            .when(on, |d| {
+                d.child(
+                    div()
+                        .id("loopx")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(16.))
+                        .mr(px(-4.))
+                        .rounded(px(4.))
+                        .hover(move |s| s.bg(accent))
+                        .child(ui::icon("x", 10., t.accent))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.set_loop(None);
+                            cx.notify();
+                        })),
+                )
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_loop_of(None, cx)))
+    }
+
+    fn render_speed(&self, one: bool, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = |s: f64| format!("{s}×");
+        if one {
+            return ui::btn("speed1", t)
+                .min_w(px(46.))
+                .child(label(self.speed))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let i = SPEEDS.iter().position(|s| *s == this.speed).unwrap_or(2);
+                    this.set_speed(SPEEDS[(i + 1) % SPEEDS.len()], cx);
+                }))
+                .into_any_element();
+        }
+        let mut seg = ui::segmented(t, 26.);
+        for (i, s) in SPEEDS.into_iter().enumerate() {
+            seg = seg.child(
+                ui::seg_item(format!("speed-{s}"), label(s), s == self.speed, i == 0, t)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_speed(s, cx))),
+            );
+        }
+        seg.into_any_element()
+    }
+
+    fn render_annotate_button(&self, compact: bool, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = matches!(self.mode, Mode::Drawing { .. });
+        let b = if on {
+            ui::primary("annotate", t)
+        } else {
+            ui::btn("annotate", t)
+        };
+        let fg = if on { gpui::white() } else { t.tx };
+        b.when(compact, |d| d.px(px(8.)).gap(px(5.)))
+            .child(ui::icon("annot", 14., fg))
+            .when(!compact, |d| d.child("Annotate"))
+            .child(if on {
+                ui::keycap_on_fill("A")
+            } else {
+                ui::keycap("A", t)
+            })
+            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.annotate(&Annotate, w, cx)))
+    }
+}

@@ -21,7 +21,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
     FontWeight, HighlightStyle, ImageFormat, ListAlignment, ListState, ObjectFit, SharedString,
-    StrikethroughStyle, StyledText, Task, UnderlineStyle, Window, actions, div, img, list, px, rgb,
+    StrikethroughStyle, StyledText, Task, UnderlineStyle, Window, actions, div, img, list, px,
 };
 use markup::{Block, Span};
 
@@ -32,7 +32,7 @@ use super::host::Host;
 use super::record::{Backend, ChatRecord, SentNote};
 use crate::geometry::Region;
 use crate::notes::{Annotation, ShotStatus};
-use crate::scene_window::color::*;
+use crate::theme::current as theme_now;
 use crate::text_input::TextInput;
 
 actions!(scenemux_chat, [Send, Stop]);
@@ -603,16 +603,16 @@ fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: 
         .h(px(24.))
         .px_2()
         .rounded_md()
-        .bg(rgb(if primary { 0x2c5fb0 } else { BUTTON }))
-        .hover(move |s| s.bg(rgb(if primary { 0x3a72cc } else { HOVER })))
+        .bg(if primary { theme_now().accent_fill } else { theme_now().raise2 })
+        .hover(move |s| s.bg(if primary { theme_now().accent_fill } else { theme_now().line2 }))
         .cursor_pointer()
-        .text_color(rgb(TEXT))
+        .text_color(theme_now().tx)
         .text_xs()
         .child(label.into())
 }
 
 fn muted(s: impl Into<SharedString>) -> gpui::Div {
-    div().text_color(rgb(MUTED)).child(s.into())
+    div().text_color(theme_now().tx3).child(s.into())
 }
 
 /// A path as the row shows it: relative to the scene's repository.
@@ -657,7 +657,7 @@ impl ChatPanel {
             .flex_none()
             .border_t_1()
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(theme_now().line)
             .child(div().flex_none().child("Agent"))
             .child(
                 button("backend", backend.name(), false).on_click(cx.listener(
@@ -704,9 +704,9 @@ impl ChatPanel {
             .mx_2()
             .mt_2()
             .rounded_md()
-            .bg(rgb(RAISED))
+            .bg(theme_now().raise)
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(theme_now().line)
             .text_xs()
             .child(muted("Model"));
         match &picker.models {
@@ -726,7 +726,7 @@ impl ChatPanel {
                 }
                 col = col.child(row);
             }
-            Err(e) => col = col.child(div().text_color(rgb(ERROR)).child(e.clone())),
+            Err(e) => col = col.child(div().text_color(theme_now().err).child(e.clone())),
         }
         if !picker.efforts.is_empty() {
             col = col.child(muted("Effort"));
@@ -766,8 +766,8 @@ impl ChatPanel {
                     .gap_1()
                     .p_2()
                     .rounded_md()
-                    .bg(rgb(0x1a2740))
-                    .text_color(rgb(TEXT));
+                    .bg(theme_now().bubble)
+                    .text_color(theme_now().tx);
                 if !text.is_empty() {
                     bubble = bubble.child(div().child(text));
                 }
@@ -785,7 +785,7 @@ impl ChatPanel {
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .text_color(rgb(TEXT))
+                .text_color(theme_now().tx)
                 .children(doc.blocks.iter().map(|b| render_block(b, window)))
                 .into_any_element(),
             Item::Tool(tool) => {
@@ -812,7 +812,7 @@ impl ChatPanel {
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .bg(rgb(RAISED))
+                    .bg(theme_now().raise)
                     .text_xs()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -825,12 +825,12 @@ impl ChatPanel {
                             .flex()
                             .gap_1p5()
                             .min_w_0()
-                            .child(div().flex_none().text_color(rgb(ACCENT)).child(verb))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_color(rgb(TEXT)).child(target))
+                            .child(div().flex_none().text_color(theme_now().accent).child(verb))
+                            .child(div().flex_1().min_w_0().overflow_hidden().text_color(theme_now().tx).child(target))
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_color(rgb(if tool.is_error() { ERROR } else { MUTED }))
+                                    .text_color(if tool.is_error() { theme_now().err } else { theme_now().tx3 })
                                     .child(status),
                             ),
                     );
@@ -841,18 +841,18 @@ impl ChatPanel {
                             .take(200)
                             .map(|l| {
                                 let (c, s) = match l {
-                                    DiffLine::Added(s) => (0x7ee787, format!("+{s}")),
-                                    DiffLine::Removed(s) => (ERROR, format!("-{s}")),
-                                    DiffLine::Context(s) => (MUTED, format!(" {s}")),
+                                    DiffLine::Added(s) => (theme_now().add, format!("+{s}")),
+                                    DiffLine::Removed(s) => (theme_now().del, format!("-{s}")),
+                                    DiffLine::Context(s) => (theme_now().tx3, format!(" {s}")),
                                 };
-                                div().text_color(rgb(c)).child(s).into_any_element()
+                                div().text_color(c).child(s).into_any_element()
                             })
                             .collect(),
                         None => tool
                             .body()
                             .into_iter()
                             .take(200)
-                            .map(|l| div().text_color(rgb(MUTED)).child(l).into_any_element())
+                            .map(|l| div().text_color(theme_now().tx3).child(l).into_any_element())
                             .collect(),
                     };
                     row = row.child(
@@ -876,7 +876,7 @@ impl ChatPanel {
                     .child(
                         div()
                             .flex_1()
-                            .text_color(rgb(if error.is_some() { ERROR } else { MUTED }))
+                            .text_color(if error.is_some() { theme_now().err } else { theme_now().tx3 })
                             .child(error.clone().unwrap_or_else(|| "Stopped".into())),
                     );
                 if retry.is_some() {
@@ -908,11 +908,11 @@ impl ChatPanel {
                 .gap_1()
                 .px_1p5()
                 .rounded_sm()
-                .bg(rgb(BUTTON))
-                .hover(|s| s.bg(rgb(HOVER)))
+                .bg(theme_now().raise2)
+                .hover(|s| s.bg(theme_now().line2))
                 .cursor_pointer()
                 .text_xs()
-                .child(div().text_color(rgb(MARK)).child(chip.label()))
+                .child(div().text_color(theme_now().note_tx).child(chip.label()))
                 .children((!text.is_empty()).then(|| {
                     let short: String = text.chars().take(28).collect();
                     muted(if short.len() < text.len() { format!("{short}…") } else { short })
@@ -949,7 +949,7 @@ impl ChatPanel {
                             .rounded_sm()
                             .into_any_element(),
                         ShotStatus::Rendering => muted("…").into_any_element(),
-                        ShotStatus::Failed { .. } => div().text_color(rgb(ERROR)).child("!").into_any_element(),
+                        ShotStatus::Failed { .. } => div().text_color(theme_now().err).child("!").into_any_element(),
                     };
                     div()
                         .flex()
@@ -957,19 +957,19 @@ impl ChatPanel {
                         .gap_1()
                         .pl_1()
                         .rounded_md()
-                        .bg(rgb(RAISED))
+                        .bg(theme_now().raise)
                         .border_1()
-                        .border_color(rgb(MARK))
+                        .border_color(theme_now().note_tx)
                         .text_xs()
                         .child(thumb)
-                        .child(div().text_color(rgb(TEXT)).child(chip.label()))
+                        .child(div().text_color(theme_now().tx).child(chip.label()))
                         .child(
                             div()
                                 .id(SharedString::from(format!("unchip-{id}")))
                                 .px_1()
                                 .cursor_pointer()
-                                .text_color(rgb(MUTED))
-                                .hover(|s| s.text_color(rgb(TEXT)))
+                                .text_color(theme_now().tx3)
+                                .hover(|s| s.text_color(theme_now().tx))
                                 .child("✕")
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.chips.retain(|c| c.id != id);
@@ -1010,9 +1010,9 @@ impl Render for ChatPanel {
             .px_2()
             .py_1p5()
             .rounded_md()
-            .bg(rgb(BG))
+            .bg(theme_now().win)
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(theme_now().line)
             .child(self.composer.clone());
         let actions = div()
             .flex()
@@ -1038,7 +1038,7 @@ impl Render for ChatPanel {
             .child(self.render_header(cx))
             .children(self.render_picker(cx))
             .children(self.problem.clone().map(|p| {
-                div().px_3().py_2().text_xs().text_color(rgb(ERROR)).child(p)
+                div().px_3().py_2().text_xs().text_color(theme_now().err).child(p)
             }));
         col = col
             .child(
@@ -1081,11 +1081,11 @@ fn spans_text(spans: &[Span], window: &Window) -> StyledText {
             });
         }
         if s.style.code {
-            h.background_color = Some(rgb(BUTTON).into());
-            h.color = Some(rgb(0xf0c987).into());
+            h.background_color = Some(theme_now().raise2);
+            h.color = Some(theme_now().note_tx);
         }
         if s.link.is_some() {
-            h.color = Some(rgb(ACCENT).into());
+            h.color = Some(theme_now().accent);
             h.underline = Some(UnderlineStyle {
                 thickness: px(1.),
                 color: None,
@@ -1121,7 +1121,7 @@ fn render_block(block: &Block, window: &Window) -> AnyElement {
                 div()
                     .flex()
                     .gap_1p5()
-                    .child(div().flex_none().text_color(rgb(MUTED)).child(mark))
+                    .child(div().flex_none().text_color(theme_now().tx3).child(mark))
                     .child(
                         div()
                             .flex_1()
@@ -1136,8 +1136,8 @@ fn render_block(block: &Block, window: &Window) -> AnyElement {
         Block::Quote(blocks) | Block::Alert { blocks, .. } => div()
             .pl_2()
             .border_l_2()
-            .border_color(rgb(BORDER))
-            .text_color(rgb(MUTED))
+            .border_color(theme_now().line)
+            .text_color(theme_now().tx3)
             .flex()
             .flex_col()
             .gap_1()
@@ -1146,7 +1146,7 @@ fn render_block(block: &Block, window: &Window) -> AnyElement {
         Block::Code { text, .. } => div()
             .p_2()
             .rounded_md()
-            .bg(rgb(BG))
+            .bg(theme_now().win)
             .font_family("Menlo")
             .text_xs()
             .overflow_hidden()
@@ -1171,7 +1171,7 @@ fn render_block(block: &Block, window: &Window) -> AnyElement {
                 .children(t.rows.iter().map(|r| row(r, false)))
                 .into_any_element()
         }
-        Block::Rule => div().h(px(1.)).bg(rgb(BORDER)).into_any_element(),
+        Block::Rule => div().h(px(1.)).bg(theme_now().line).into_any_element(),
         Block::Html(html) => muted(html.clone()).text_xs().into_any_element(),
     }
 }
