@@ -10,11 +10,7 @@ use crate::ui;
 
 pub const TRANSPORT_H: f32 = 44.0;
 
-/// `0:09.50`: minutes, seconds and hundredths.
-pub fn tc(t: f64) -> String {
-    let cs = (t.max(0.0) * 100.0).round() as i64;
-    format!("{}:{:02}.{:02}", cs / 6000, cs / 100 % 60, cs % 100)
-}
+pub use crate::notes::tc;
 
 /// How much the transport leaves out to fit: Annotate loses its label,
 /// then speed becomes one cycling button, then the segment name goes.

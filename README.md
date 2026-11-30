@@ -124,7 +124,8 @@ working on the scene. Each scene keeps one chat across restarts.
   scene keeps its context. `--fork` replaces the scene's chat with a fork,
   and `--new-chat` starts an empty one.
 - A new chat uses Claude Code. Set `SCENEMUX_AGENT=pi` for pi.
-- The model button picks the model and effort.
+- The chip under the composer picks the model and effort. New chat asks
+  first once the chat has started.
 - Annotations sent to the chat carry their screenshots; a message waits for
   them to finish rendering. Errors from the scene
   have a "Send to agent" button.

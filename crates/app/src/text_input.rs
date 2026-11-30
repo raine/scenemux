@@ -11,7 +11,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style,
-    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, hsla, point,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
     prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
@@ -646,7 +646,7 @@ impl TextElement {
     fn runs(input: &TextInput, window: &Window) -> (SharedString, Vec<TextRun>) {
         let style = window.text_style();
         let (text, color) = if input.content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 1., 0.3))
+            (input.placeholder.clone(), crate::theme::current().tx3)
         } else {
             (input.content.clone(), style.color)
         };
@@ -902,6 +902,10 @@ impl TextInput {
             max_lines: 1,
             scroll: px(0.),
         }
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: &str) {
+        self.placeholder = placeholder.to_string().into();
     }
 
     /// A field that takes newlines and shows up to `max_lines` lines.

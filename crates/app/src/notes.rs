@@ -89,6 +89,12 @@ fn base36(mut n: u64) -> String {
     String::from_utf8(out).unwrap()
 }
 
+/// `0:09.50`: minutes, seconds and hundredths.
+pub fn tc(t: f64) -> String {
+    let cs = (t.max(0.0) * 100.0).round() as i64;
+    format!("{}:{:02}.{:02}", cs / 6000, cs / 100 % 60, cs % 100)
+}
+
 /// `MM:SS.ss`
 pub fn clock(s: f64) -> String {
     let s = s.max(0.0);

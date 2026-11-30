@@ -15,13 +15,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use draftmux_agent::transcript::{self, DiffLine, Item, Retry, Target, Transcript};
-use draftmux_agent::{self as contract, Content, Event};
+use draftmux_agent::{self as contract, Content, Event, ToolKind};
 use futures::{FutureExt, StreamExt};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
+    Animation, AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
     FontWeight, HighlightStyle, ImageFormat, ListAlignment, ListState, ObjectFit, SharedString,
     StrikethroughStyle, StyledText, Task, UnderlineStyle, Window, actions, div, img, list, px,
+    relative,
 };
 use markup::{Block, Span};
 
@@ -31,9 +32,13 @@ use super::exe;
 use super::host::Host;
 use super::record::{Backend, ChatRecord, SentNote};
 use crate::geometry::Region;
-use crate::notes::{Annotation, ShotStatus};
+use crate::notes::{self, Annotation, ShotStatus};
 use crate::theme::current as theme_now;
 use crate::text_input::TextInput;
+use crate::theme::text;
+use crate::ui;
+
+use super::frame;
 
 actions!(scenemux_chat, [Send, Stop]);
 
@@ -78,6 +83,9 @@ pub struct ChatPanel {
     /// Notes to send as one message, with the text before them, once their
     /// screenshots are done.
     outbox: Option<(String, Vec<Annotation>)>,
+    /// New chat asks first while the chat has started.
+    confirm_new: bool,
+    mono: SharedString,
 }
 
 struct Picker {
@@ -126,7 +134,12 @@ impl ChatPanel {
             _tasks: vec![],
             slot: None,
             outbox: None,
+            confirm_new: false,
+            mono: crate::theme::mono(cx),
         };
+        // The Latest pill shows while the list doesn't follow the end.
+        let id = cx.entity_id();
+        this.list.set_scroll_handler(move |_, _, cx| cx.notify(id));
         if this.record.started() {
             this.start(cx);
             this.load_history(cx);
@@ -665,25 +678,39 @@ impl Pacing {
 
 // ---------- Rendering ----------
 
-fn button(id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<gpui::Div> {
+fn muted(s: impl Into<SharedString>) -> gpui::Div {
+    div().text_color(theme_now().tx3).child(s.into())
+}
+
+/// A borderless 22 px button for the composer's footer and the header.
+fn chip_btn(id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    let t = theme_now();
     div()
         .id(id.into())
         .flex()
-        .items_center()
         .flex_none()
-        .h(px(24.))
-        .px_2()
-        .rounded_md()
-        .bg(if primary { theme_now().accent_fill } else { theme_now().raise2 })
-        .hover(move |s| s.bg(if primary { theme_now().accent_fill } else { theme_now().line2 }))
-        .cursor_pointer()
-        .text_color(theme_now().tx)
-        .text_xs()
-        .child(label.into())
+        .items_center()
+        .gap(px(5.))
+        .h(px(22.))
+        .px(px(7.))
+        .rounded(px(5.))
+        .text_size(px(11.5))
+        .text_color(t.tx2)
+        .whitespace_nowrap()
+        .hover(move |s| s.bg(t.raise2).text_color(t.tx))
 }
 
-fn muted(s: impl Into<SharedString>) -> gpui::Div {
-    div().text_color(theme_now().tx3).child(s.into())
+/// A dot that fades in and out while something runs.
+fn pulse(id: &'static str, size: f32, color: gpui::Hsla) -> AnyElement {
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded_full()
+        .bg(color)
+        .with_animation(id, Animation::new(Duration::from_secs(1)).repeat(), |d, p| {
+            d.opacity(1.0 - 0.65 * (1.0 - (2.0 * p - 1.0).abs()))
+        })
+        .into_any_element()
 }
 
 /// A path as the row shows it: relative to the scene's repository.
@@ -694,9 +721,239 @@ fn display_path(path: &str, root: &Path) -> String {
         .unwrap_or_else(|_| path.to_string())
 }
 
+fn tool_icon(kind: &ToolKind) -> &'static str {
+    match kind {
+        ToolKind::Bash { .. } => "terminal",
+        ToolKind::Read { .. } | ToolKind::Write { .. } | ToolKind::Ls { .. } => "file",
+        ToolKind::Edit { .. } => "pencil",
+        ToolKind::Grep { .. } | ToolKind::Find { .. } => "target",
+        ToolKind::Other { .. } => "sparkle",
+    }
+}
+
+/// Whether a tool is scenemux's own `frame`, however the agent prefixes
+/// its tools.
+fn is_frame_tool(kind: &ToolKind) -> bool {
+    matches!(kind, ToolKind::Other { name } if name == frame::NAME || name.ends_with(&format!("__{}", frame::NAME)))
+}
+
+/// The time, frame and whether a region, from the frame tool's result.
+fn frame_seen(output: &str) -> Option<(f64, u64, bool)> {
+    let rest = output.strip_prefix("Frame ")?;
+    let (f, rest) = rest.split_once(" at t=")?;
+    let (t, _) = rest.split_once(" s")?;
+    Some((t.parse().ok()?, f.parse().ok()?, output.contains("The region ")))
+}
+
 impl ChatPanel {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let backend = self.record.backend;
+        let t = theme_now();
+        let busy = self.transcript.busy;
+        let name = self.record.backend.name();
+        let dot = if busy {
+            pulse("adot", 8., t.agent)
+        } else {
+            div()
+                .flex_none()
+                .size(px(8.))
+                .rounded_full()
+                .bg(if self.problem.is_some() { t.err } else { t.tx3 })
+                .into_any_element()
+        };
+        let status = if self.transcript.compacting {
+            "compacting…"
+        } else if busy {
+            "working…"
+        } else {
+            ""
+        };
+        let context = self.transcript.context.map(|n| {
+            if n >= 1000 {
+                format!("{}k", n / 1000)
+            } else {
+                n.to_string()
+            }
+        });
+        // Switching backends starts a new chat; only offered before the
+        // chat has started.
+        let switchable = !self.record.started() && !busy;
+        let title = if switchable {
+            chip_btn("backend")
+                .ml(px(-7.))
+                .text_size(text::body())
+                .text_color(t.tx)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name)
+                .child(ui::icon("chevD", 10., t.tx3))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let other = match this.record.backend {
+                        Backend::Claude => Backend::Pi,
+                        Backend::Pi => Backend::Claude,
+                    };
+                    this.new_chat(other, cx);
+                }))
+                .into_any_element()
+        } else {
+            div().font_weight(FontWeight::SEMIBOLD).child(name).into_any_element()
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(38.))
+            .pl(px(14.))
+            .pr(px(8.))
+            .border_b_1()
+            .border_color(t.line)
+            .child(dot)
+            .child(title)
+            .child(muted(status).text_size(px(11.5)))
+            .child(div().flex_1())
+            .children(context.map(|c| muted(c).text_size(px(11.5)).flex_none()))
+            .child(ui::ib("newchat", "newchat", &t).on_click(cx.listener(
+                |this, _: &ClickEvent, _, cx| {
+                    if this.record.started() {
+                        this.confirm_new = !this.confirm_new;
+                        cx.notify();
+                    } else {
+                        let b = this.record.backend;
+                        this.new_chat(b, cx);
+                    }
+                },
+            )))
+    }
+
+    fn render_confirm_new(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.confirm_new {
+            return None;
+        }
+        let t = theme_now();
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .mx(px(8.))
+                .mt(px(6.))
+                .p(px(12.))
+                .rounded(px(10.))
+                .bg(t.raise)
+                .border_1()
+                .border_color(t.line2)
+                .text_size(text::meta())
+                .child(div().text_color(t.tx2).child(format!(
+                    "Start a new chat? {} won't remember this conversation.",
+                    self.record.backend.name()
+                )))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(ui::btn_sm("ncno", &t).child("Cancel").on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.confirm_new = false;
+                                cx.notify();
+                            },
+                        )))
+                        .child(ui::primary("ncyes", &t).h(px(22.)).px(px(8.)).child("New chat").on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.confirm_new = false;
+                                let b = this.record.backend;
+                                this.new_chat(b, cx);
+                            }),
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picker = self.picker.as_ref()?;
+        let t = theme_now();
+        let current = self.state.as_ref().and_then(|s| s.model.clone());
+        let current_effort = self.state.as_ref().and_then(|s| s.thinking.clone());
+        let option = |id: SharedString, label: String, on: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .text_size(px(12.5))
+                .hover(move |s| s.bg(t.raise2))
+                .child(ui::icon("check", 12., if on { t.accent } else { gpui::transparent_black() }))
+                .child(label)
+        };
+        let heading = |s: &'static str| {
+            div()
+                .mt(px(6.))
+                .mb(px(2.))
+                .px(px(8.))
+                .text_size(px(11.))
+                .text_color(t.tx3)
+                .child(s.to_uppercase())
+        };
+        let mut col = div()
+            .id("picker")
+            .flex_none()
+            .flex()
+            .flex_col()
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .mx(px(10.))
+            .mb(px(6.))
+            .p(px(6.))
+            .rounded(px(10.))
+            .bg(t.raise)
+            .border_1()
+            .border_color(t.line2)
+            .child(heading("Model"));
+        match &picker.models {
+            Ok(models) => {
+                for (i, m) in models.iter().enumerate() {
+                    let m2 = m.clone();
+                    let name = if m.provider == "claude" {
+                        m.id.clone()
+                    } else {
+                        format!("{}/{}", m.provider, m.id)
+                    };
+                    col = col.child(
+                        option(SharedString::from(format!("m{i}")), name, current.as_ref() == Some(m))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model(m2.clone(), cx))),
+                    );
+                }
+            }
+            Err(e) => col = col.child(div().px(px(8.)).text_color(t.err).child(e.clone())),
+        }
+        if !picker.efforts.is_empty() {
+            col = col.child(heading("Effort"));
+            let caps = self.agent.as_ref().map(|a| a.capabilities());
+            if caps.is_some_and(|c| c.default_thinking) {
+                col = col.child(
+                    option("e-default".into(), "default".into(), current_effort.is_none())
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.pick_effort(None, cx))),
+                );
+            }
+            for (i, e) in picker.efforts.iter().enumerate() {
+                let e2 = e.clone();
+                col = col.child(
+                    option(SharedString::from(format!("e{i}")), e.clone(), current_effort.as_ref() == Some(e))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.pick_effort(Some(e2.clone()), cx)
+                        })),
+                );
+            }
+        }
+        Some(col.into_any_element())
+    }
+
+    /// The model and effort, as the composer's chip names them.
+    fn model_label(&self) -> String {
         let model = self
             .state
             .as_ref()
@@ -708,121 +965,14 @@ impl ChatPanel {
             .as_ref()
             .and_then(|s| s.thinking.clone())
             .or_else(|| self.record.effort.clone());
-        let label = match effort {
+        match effort {
             Some(e) => format!("{model} · {e}"),
             None => model,
-        };
-        let context = self.transcript.context.map(|t| {
-            if t >= 1000 {
-                format!("{}k", t / 1000)
-            } else {
-                t.to_string()
-            }
-        });
-        div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .px_3()
-            .h(px(40.))
-            .flex_none()
-            .border_t_1()
-            .border_b_1()
-            .border_color(theme_now().line)
-            .child(div().flex_none().child("Agent"))
-            .child(
-                button("backend", backend.name(), false).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        // Switching backends starts a new chat; only offered
-                        // before the chat has started.
-                        if !this.record.started() && !this.transcript.busy {
-                            let other = match this.record.backend {
-                                Backend::Claude => Backend::Pi,
-                                Backend::Pi => Backend::Claude,
-                            };
-                            this.new_chat(other, cx);
-                        }
-                    },
-                )),
-            )
-            .child(
-                button("model", label, false)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_picker(cx))),
-            )
-            .child(div().flex_1())
-            .children(context.map(|c| muted(c).text_xs().flex_none()))
-            .child(
-                button("newchat", "New chat", false).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        let b = this.record.backend;
-                        this.new_chat(b, cx);
-                    },
-                )),
-            )
-    }
-
-    fn render_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let picker = self.picker.as_ref()?;
-        let current = self.state.as_ref().and_then(|s| s.model.clone());
-        let current_effort = self.state.as_ref().and_then(|s| s.thinking.clone());
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .mx_2()
-            .mt_2()
-            .rounded_md()
-            .bg(theme_now().raise)
-            .border_1()
-            .border_color(theme_now().line)
-            .text_xs()
-            .child(muted("Model"));
-        match &picker.models {
-            Ok(models) => {
-                let mut row = div().flex().flex_wrap().gap_1();
-                for (i, m) in models.iter().enumerate() {
-                    let chosen = current.as_ref() == Some(m);
-                    let m2 = m.clone();
-                    let name = if m.provider == "claude" {
-                        m.id.clone()
-                    } else {
-                        format!("{}/{}", m.provider, m.id)
-                    };
-                    row = row.child(button(SharedString::from(format!("m{i}")), name, chosen).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_model(m2.clone(), cx)),
-                    ));
-                }
-                col = col.child(row);
-            }
-            Err(e) => col = col.child(div().text_color(theme_now().err).child(e.clone())),
         }
-        if !picker.efforts.is_empty() {
-            col = col.child(muted("Effort"));
-            let mut row = div().flex().flex_wrap().gap_1();
-            let caps = self.agent.as_ref().map(|a| a.capabilities());
-            if caps.is_some_and(|c| c.default_thinking) {
-                row = row.child(button("e-default", "default", current_effort.is_none()).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.pick_effort(None, cx)),
-                ));
-            }
-            for (i, e) in picker.efforts.iter().enumerate() {
-                let e2 = e.clone();
-                row = row.child(
-                    button(SharedString::from(format!("e{i}")), e.clone(), current_effort.as_ref() == Some(e))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.pick_effort(Some(e2.clone()), cx)
-                        })),
-                );
-            }
-            col = col.child(row);
-        }
-        Some(col.into_any_element())
     }
 
     fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme_now();
         let Some(item) = self.transcript.items.get(ix) else {
             return div().into_any_element();
         };
@@ -831,106 +981,195 @@ impl ChatPanel {
                 let (text, chips) = attach::parse(text);
                 let images: Vec<contract::Image> = images.clone();
                 let thumbs: Vec<_> = images.iter().filter_map(|i| self.image(i)).collect();
+                // Each note's screenshot is attached in order; when every
+                // note has one, it goes in the note's card.
+                let paired = !chips.is_empty() && thumbs.len() == chips.len();
+                let shown_text = text.clone();
                 let mut bubble = div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .bg(theme_now().bubble)
-                    .text_color(theme_now().tx);
-                if !text.is_empty() {
-                    bubble = bubble.child(div().child(text));
+                    .gap(px(6.))
+                    .max_w(relative(0.94))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .bg(t.raise)
+                    .border_1()
+                    .border_color(t.line)
+                    .text_color(t.tx);
+                for (i, chip) in chips.into_iter().enumerate() {
+                    let shot = paired.then(|| thumbs[i].clone());
+                    bubble = bubble.child(self.render_note_card(ix, i, chip, shot, &shown_text, cx));
                 }
-                if !chips.is_empty() {
-                    bubble = bubble.child(self.render_sent_chips(ix, chips, cx));
-                }
-                if !thumbs.is_empty() {
+                if !paired && !thumbs.is_empty() {
                     bubble = bubble.child(div().flex().flex_wrap().gap_1().children(thumbs.into_iter().map(|i| {
                         img(i).max_w(px(140.)).max_h(px(90.)).object_fit(ObjectFit::Contain).rounded_sm()
                     })));
                 }
-                bubble.into_any_element()
+                if !text.is_empty() {
+                    bubble = bubble.child(div().child(text));
+                }
+                div().flex().justify_end().mt(px(6.)).child(bubble).into_any_element()
             }
             Item::Assistant { doc } => div()
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .text_color(theme_now().tx)
+                .px(px(2.))
+                .text_color(t.tx)
                 .children(doc.blocks.iter().map(|b| render_block(b, window)))
                 .into_any_element(),
+            Item::Tool(tool) if is_frame_tool(&tool.kind) => {
+                let seen = frame_seen(&tool.output);
+                let verb = if tool.running() { "Looking at" } else { "Looked at" };
+                let what = match seen {
+                    Some((at, f, region)) => format!(
+                        "{} · f{f} · {}",
+                        notes::tc(at),
+                        if region { "region" } else { "full frame" }
+                    ),
+                    None if tool.is_error() => "failed".into(),
+                    None => "a frame".into(),
+                };
+                let mut row = div()
+                    .id(SharedString::from(format!("tool-{ix}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .h(px(28.))
+                    .px(px(9.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(t.agent_line)
+                    .bg(t.agent_bg)
+                    .text_size(px(12.))
+                    .text_color(t.agent)
+                    .child(ui::icon("eye", 13., t.agent))
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(verb))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(self.mono.clone())
+                            .text_size(px(11.5))
+                            .child(what),
+                    )
+                    .children(tool.running().then(|| pulse("fpulse", 8., t.agent)));
+                if let Some((at, _, _)) = seen {
+                    row = row.cursor_pointer().on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(PanelEvent::Seek { t: at, region: None });
+                    }));
+                }
+                row.into_any_element()
+            }
             Item::Tool(tool) => {
                 let verb = tool.verb();
                 let target = match tool.target() {
                     Target::Path(p) => display_path(p, &self.root),
                     Target::Text(t) => t.lines().next().unwrap_or_default().to_string(),
                 };
-                let status = if tool.running() {
-                    "…".to_string()
+                let meta = if tool.running() {
+                    String::new()
                 } else if tool.is_error() {
                     "failed".to_string()
+                } else if let Some((add, del)) = tool.stats {
+                    match del {
+                        Some(d) => format!("+{add} −{d}"),
+                        None => format!("+{add}"),
+                    }
                 } else {
                     tool.duration()
                         .filter(|d| d.as_millis() >= 1000)
                         .map(|d| format!("{:.1}s", d.as_secs_f64()))
                         .unwrap_or_default()
                 };
-                let mut row = div()
-                    .id(SharedString::from(format!("tool-{ix}")))
+                let expanded = tool.expanded;
+                let head = div()
+                    .id(SharedString::from(format!("toolh-{ix}")))
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(theme_now().raise)
-                    .text_xs()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.transcript.toggle(ix);
-                        this.sync_list();
-                        cx.notify();
-                    }))
+                    .items_center()
+                    .gap(px(7.))
+                    .h(px(28.))
+                    .px(px(9.))
+                    .text_color(t.tx2)
+                    .when(!tool.running(), |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.transcript.toggle(ix);
+                            this.sync_list();
+                            cx.notify();
+                        }))
+                    })
+                    .child(ui::icon(tool_icon(&tool.kind), 13., t.tx2))
+                    .child(div().flex_none().text_color(t.tx).font_weight(FontWeight::MEDIUM).child(verb))
                     .child(
                         div()
-                            .flex()
-                            .gap_1p5()
+                            .flex_1()
                             .min_w_0()
-                            .child(div().flex_none().text_color(theme_now().accent).child(verb))
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_color(theme_now().tx).child(target))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(if tool.is_error() { theme_now().err } else { theme_now().tx3 })
-                                    .child(status),
-                            ),
-                    );
-                if tool.expanded {
+                            .truncate()
+                            .font_family(self.mono.clone())
+                            .text_size(px(11.5))
+                            .child(target),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(self.mono.clone())
+                            .text_size(px(11.))
+                            .text_color(if tool.is_error() { t.err } else { t.tx3 })
+                            .child(meta),
+                    )
+                    .children(tool.running().then(|| pulse("tpulse", 7., t.tx2)))
+                    .when(!tool.running(), |d| {
+                        d.child(ui::icon(if expanded { "chevD" } else { "chevR" }, 9., t.tx3))
+                    });
+                let mut row = div()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(t.line)
+                    .bg(t.win)
+                    .overflow_hidden()
+                    .text_size(px(12.))
+                    .child(head);
+                if expanded {
                     let lines: Vec<AnyElement> = match tool.diff() {
                         Some(diff) => diff
                             .into_iter()
                             .take(200)
                             .map(|l| {
-                                let (c, s) = match l {
-                                    DiffLine::Added(s) => (theme_now().add, format!("+{s}")),
-                                    DiffLine::Removed(s) => (theme_now().del, format!("-{s}")),
-                                    DiffLine::Context(s) => (theme_now().tx3, format!(" {s}")),
+                                let (c, bg, s) = match l {
+                                    DiffLine::Added(s) => (t.add, Some(t.add.opacity(0.1)), format!("+{s}")),
+                                    DiffLine::Removed(s) => (t.del, Some(t.del.opacity(0.1)), format!("-{s}")),
+                                    DiffLine::Context(s) => (t.tx3, None, format!(" {s}")),
                                 };
-                                div().text_color(c).child(s).into_any_element()
+                                div()
+                                    .px(px(10.))
+                                    .text_color(c)
+                                    .when_some(bg, |d, bg| d.bg(bg))
+                                    .child(s)
+                                    .into_any_element()
                             })
                             .collect(),
                         None => tool
                             .body()
                             .into_iter()
                             .take(200)
-                            .map(|l| div().text_color(theme_now().tx3).child(l).into_any_element())
+                            .map(|l| div().px(px(10.)).child(l).into_any_element())
                             .collect(),
                     };
                     row = row.child(
                         div()
                             .flex()
                             .flex_col()
-                            .font_family("Menlo")
+                            .py(px(8.))
+                            .border_t_1()
+                            .border_color(t.line)
+                            .font_family(self.mono.clone())
+                            .text_size(px(11.))
+                            .line_height(px(17.6))
+                            .text_color(t.tx2)
                             .max_h(px(320.))
                             .overflow_hidden()
                             .children(lines),
@@ -941,70 +1180,112 @@ impl ChatPanel {
             Item::Failure { error, retry } => {
                 let mut row = div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_2()
-                    .text_xs()
                     .child(
                         div()
                             .flex_1()
-                            .text_color(if error.is_some() { theme_now().err } else { theme_now().tx3 })
+                            .min_w_0()
+                            .pl(px(8.))
+                            .border_l_2()
+                            .border_color(if error.is_some() { t.err } else { t.line2 })
+                            .font_family(self.mono.clone())
+                            .text_size(px(11.5))
+                            .text_color(if error.is_some() { t.err } else { t.tx3 })
                             .child(error.clone().unwrap_or_else(|| "Stopped".into())),
                     );
                 if retry.is_some() {
-                    row = row.child(button(SharedString::from(format!("retry-{ix}")), "Retry", false).on_click(
+                    row = row.child(ui::btn_sm(SharedString::from(format!("retry-{ix}")), &t).child("Retry").on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.retry(ix, cx)),
                     ));
                 }
                 row.into_any_element()
             }
-            Item::Notice(text) => muted(text.clone()).text_xs().into_any_element(),
-            Item::Summary { text, .. } => muted(text.clone()).text_xs().into_any_element(),
+            Item::Notice(text) => muted(text.clone()).text_size(px(11.5)).into_any_element(),
+            Item::Summary { text, .. } => muted(text.clone()).text_size(px(11.5)).into_any_element(),
         };
-        div().px_3().py_1().child(body).into_any_element()
+        div().px(px(14.)).py(px(4.)).child(body).into_any_element()
     }
 
-    fn render_sent_chips(&self, ix: usize, chips: Vec<Chip>, cx: &mut Context<Self>) -> impl IntoElement {
-        div().flex().flex_wrap().gap_1().children(chips.into_iter().enumerate().map(|(i, chip)| {
-            let text = self
-                .record
-                .sent
-                .iter()
-                .find(|n| n.id == chip.id)
-                .map(|n| n.text.clone())
-                .unwrap_or_default();
-            let (t, region) = (chip.t, chip.region);
-            div()
-                .id(SharedString::from(format!("sent-{ix}-{i}")))
-                .flex()
-                .gap_1()
-                .px_1p5()
-                .rounded_sm()
-                .bg(theme_now().raise2)
-                .hover(|s| s.bg(theme_now().line2))
-                .cursor_pointer()
-                .text_xs()
-                .child(div().text_color(theme_now().note_tx).child(chip.label()))
-                .children((!text.is_empty()).then(|| {
-                    let short: String = text.chars().take(28).collect();
-                    muted(if short.len() < text.len() { format!("{short}…") } else { short })
-                }))
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                    cx.emit(PanelEvent::Seek { t, region });
-                }))
-        }))
+    /// A note in a sent message: its screenshot, time, what it marks and its
+    /// text, unless the message's text already holds it. A click shows it in
+    /// the player.
+    fn render_note_card(
+        &self,
+        ix: usize,
+        i: usize,
+        chip: Chip,
+        shot: Option<Arc<gpui::Image>>,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = theme_now();
+        let text = self
+            .record
+            .sent
+            .iter()
+            .find(|n| n.id == chip.id)
+            .map(|n| n.text.trim().to_string())
+            .filter(|s| !s.is_empty() && !message.contains(s.as_str()));
+        let kind = match chip.region {
+            Some(Region::Rect { w, h, .. }) => format!("region {}×{}", notes::js_number(w), notes::js_number(h)),
+            Some(Region::Point { .. }) => "point".into(),
+            None => "whole frame".into(),
+        };
+        let (at, region) = (chip.t, chip.region);
+        div()
+            .id(SharedString::from(format!("note-{ix}-{i}")))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .min_w(px(220.))
+            .cursor_pointer()
+            .when(i > 0, |d| d.pt(px(10.)).border_t_1().border_color(t.line))
+            .children(shot.map(|s| {
+                img(s)
+                    .max_w_full()
+                    .max_h(px(160.))
+                    .object_fit(ObjectFit::Contain)
+                    .rounded(px(5.))
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .font_family(self.mono.clone())
+                    .text_size(px(11.))
+                    .text_color(t.tx3)
+                    .child(
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(t.note_bg)
+                            .text_color(t.note_tx)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(notes::tc(at)),
+                    )
+                    .child(kind),
+            )
+            .children(text.map(|s| div().child(s)))
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.emit(PanelEvent::Seek { t: at, region });
+            }))
     }
 
     fn render_chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.chips.is_empty() {
             return None;
         }
+        let t = theme_now();
         Some(
             div()
                 .flex()
                 .flex_wrap()
                 .gap_1()
-                .px_3()
-                .pt_2()
+                .px(px(8.))
+                .pt(px(8.))
                 .children(self.chips.iter().map(|n| {
                     let id = n.id.clone();
                     let chip = Chip {
@@ -1020,34 +1301,67 @@ impl ChatPanel {
                             .rounded_sm()
                             .into_any_element(),
                         ShotStatus::Rendering => muted("…").into_any_element(),
-                        ShotStatus::Failed { .. } => div().text_color(theme_now().err).child("!").into_any_element(),
+                        ShotStatus::Failed { .. } => ui::icon("warn", 12., t.err).into_any_element(),
                     };
                     div()
                         .flex()
                         .items_center()
                         .gap_1()
                         .pl_1()
-                        .rounded_md()
-                        .bg(theme_now().raise)
+                        .rounded(px(6.))
+                        .bg(t.panel)
                         .border_1()
-                        .border_color(theme_now().note_tx)
-                        .text_xs()
+                        .border_color(t.note)
+                        .text_size(px(11.5))
                         .child(thumb)
-                        .child(div().text_color(theme_now().tx).child(chip.label()))
+                        .child(div().text_color(t.tx).child(chip.label()))
+                        .child(ui::ib_sm(SharedString::from(format!("unchip-{id}")), "x", &t).on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.chips.retain(|c| c.id != id);
+                                cx.notify();
+                            }),
+                        ))
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Above the composer while the agent couldn't start.
+    fn render_down(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let why = self.problem.clone()?;
+        let t = theme_now();
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .pl(px(12.))
+                .pr(px(10.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(t.err_line)
+                .bg(t.err_bg)
+                .text_size(text::meta())
+                .child(ui::icon("warn", 14., t.err))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
                         .child(
                             div()
-                                .id(SharedString::from(format!("unchip-{id}")))
-                                .px_1()
-                                .cursor_pointer()
-                                .text_color(theme_now().tx3)
-                                .hover(|s| s.text_color(theme_now().tx))
-                                .child("✕")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.chips.retain(|c| c.id != id);
-                                    cx.notify();
-                                })),
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.tx)
+                                .child(format!("{} isn't running", self.record.backend.name())),
                         )
-                }))
+                        .child(div().text_color(t.tx2).child(why)),
+                )
+                .child(ui::btn_sm("agentretry", &t).child("Retry").on_click(cx.listener(
+                    |this, _: &ClickEvent, _, cx| {
+                        this.start(cx);
+                        cx.notify();
+                    },
+                )))
                 .into_any_element(),
         )
     }
@@ -1061,76 +1375,174 @@ impl Render for ChatPanel {
                 window.request_animation_frame();
             }
         }
+        let t = theme_now();
         let busy = self.transcript.busy;
         let rendering = self.chips.iter().any(|c| c.shot.status == ShotStatus::Rendering);
         let empty = self.transcript.items.is_empty();
+        let placeholder = format!("Message {}…", self.record.backend.name());
+        self.composer.update(cx, |c, _| c.set_placeholder(&placeholder));
+        let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
+        let has_text = self.has_draft(cx);
         let hint = (empty && self.problem.is_none()).then(|| {
-            muted(format!(
-                "Ask {} to change the scene. It sees what you see: annotations you send with ↵ in a \
-                 note come with their screenshots, and it can render any frame itself.",
-                self.record.backend.name()
-            ))
-            .text_xs()
-            .p_3()
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(14.))
+                .child(
+                    div()
+                        .max_w(px(260.))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .text_color(t.tx3)
+                        .child("New chat for this scene.")
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_center()
+                                .items_center()
+                                .gap(px(4.))
+                                .child("Ask for a change, or press")
+                                .child(ui::keycap("A", &t))
+                                .child("and point at what's wrong."),
+                        ),
+                )
         });
+        let latest = (!empty && !self.list.is_following_tail()).then(|| {
+            div()
+                .absolute()
+                .bottom(px(8.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("latest")
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(24.))
+                        .pl(px(8.))
+                        .pr(px(10.))
+                        .rounded(px(12.))
+                        .bg(t.raise2)
+                        .border_1()
+                        .border_color(t.line2)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.tx)
+                        .cursor_pointer()
+                        .child(ui::icon("arrowDown", 12., t.tx2))
+                        .child("Latest")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.list.set_follow_mode(gpui::FollowMode::Tail);
+                            cx.notify();
+                        })),
+                )
+        });
+        let send = if busy {
+            div()
+                .id("stop")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(24.))
+                .min_w(px(26.))
+                .px(px(6.))
+                .rounded(px(7.))
+                .bg(t.tx)
+                .child(ui::icon("stop", 13., t.panel))
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.stop(&Stop, w, cx)))
+        } else {
+            let ready = (has_text || !self.chips.is_empty()) && !rendering;
+            div()
+                .id("send")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(24.))
+                .min_w(px(26.))
+                .px(px(6.))
+                .rounded(px(7.))
+                .bg(t.accent_fill)
+                .when(!ready, |d| d.opacity(0.45))
+                .child(ui::icon("arrowUp", 13., gpui::white()))
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.send(&Send, w, cx)))
+        };
         let composer = div()
             .key_context("Composer")
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(Self::stop))
-            .m_2()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .bg(theme_now().win)
-            .border_1()
-            .border_color(theme_now().line)
-            .child(self.composer.clone());
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .pb_2()
-            .child(muted(if rendering { "Waiting for screenshots…" } else { "↵ send · ⇧↵ new line" }).text_xs())
-            .child(div().flex_1())
-            .child(if busy {
-                button("stop", "Stop", false)
-                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.stop(&Stop, w, cx)))
-            } else {
-                button("send", "Send", true)
-                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.send(&Send, w, cx)))
-            });
-        let mut col = div()
+            .flex_none()
+            .p(px(10.))
+            .border_t_1()
+            .border_color(t.line)
+            .bg(t.panel)
+            .child(
+                div()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(if focused { t.accent } else { t.line2 })
+                    .bg(t.raise)
+                    .overflow_hidden()
+                    .child(div().pt(px(9.)).px(px(11.)).pb(px(4.)).child(self.composer.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .p(px(6.))
+                            .pt(px(5.))
+                            .child(
+                                chip_btn("model")
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(div().min_w_0().truncate().child(self.model_label()))
+                                    .child(ui::icon("chevD", 10., t.tx3))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_picker(cx))),
+                            )
+                            .child(div().flex_1())
+                            .children(rendering.then(|| muted("Waiting for screenshots…").text_size(px(11.5))))
+                            .child(send),
+                    ),
+            );
+        div()
             .size_full()
             .flex()
             .flex_col()
             .min_h_0()
-            .text_sm()
+            .text_size(text::body())
             .child(self.render_header(cx))
-            .children(self.render_picker(cx))
-            .children(self.problem.clone().map(|p| {
-                div().px_3().py_2().text_xs().text_color(theme_now().err).child(p)
-            }));
-        col = col
+            .children(self.render_confirm_new(cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .children(hint)
                     .child(
                         list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item(ix, window, cx)))
-                            .size_full(),
-                    ),
+                            .size_full()
+                            .py(px(10.)),
+                    )
+                    .children(hint)
+                    .children(latest),
             )
-            .children(busy.then(|| muted(if self.transcript.compacting { "Compacting…" } else { "Working…" }).text_xs().px_3()))
             .children(self.outbox.is_some().then(|| {
-                muted("Sending once the screenshots are ready…").text_xs().px_3()
+                muted("Sending once the screenshots are ready…")
+                    .text_size(px(11.5))
+                    .px(px(14.))
+                    .pb(px(6.))
             }))
             .children(self.slot.clone())
+            .children(self.render_down(cx))
+            .children(self.render_picker(cx))
             .children(self.render_chips(cx))
             .child(composer)
-            .child(actions);
-        col
     }
 }
 
