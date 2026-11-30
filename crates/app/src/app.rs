@@ -242,6 +242,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("n", ToggleNotes, player),
         KeyBinding::new("cmd-\\", ToggleNotes, None),
         KeyBinding::new("home", GoToStart, player),
+        KeyBinding::new("i", SetIn, player),
+        KeyBinding::new("o", SetOut, player),
         KeyBinding::new("t", TimeOnly, Some("Drawing && !TextInput")),
         KeyBinding::new("escape", Cancel, player),
         KeyBinding::new("enter", TimeOnly, Some("Drawing && !TextInput")),

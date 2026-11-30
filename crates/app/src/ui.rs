@@ -28,16 +28,21 @@ fn base(id: impl Into<SharedString>) -> Stateful<Div> {
 
 /// A bordered 26 px button.
 pub fn btn(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
-    let hover = t.raise2;
+    bordered(id, t.raise, t.line2, t.tx, t.raise2)
+}
+
+/// A 26 px button with a 1 px border. GPUI allows one hover style per
+/// element, so variants pass theirs here rather than overriding it.
+fn bordered(id: impl Into<SharedString>, bg: Hsla, border: Hsla, fg: Hsla, hover: Hsla) -> Stateful<Div> {
     base(id)
         .h(px(26.))
         .px(px(10.))
         .gap(px(6.))
         .rounded(px(6.))
         .border_1()
-        .border_color(t.line2)
-        .bg(t.raise)
-        .text_color(t.tx)
+        .border_color(border)
+        .bg(bg)
+        .text_color(fg)
         .text_size(text::control())
         .font_weight(FontWeight::MEDIUM)
         .hover(move |s| s.bg(hover))
@@ -50,36 +55,32 @@ pub fn btn_sm(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
 
 /// A borderless button that shows its background on hover.
 pub fn ghost(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
-    let (hover, tx) = (t.raise2, t.tx);
+    ghost_in(id, t.tx2, t.raise2, t.tx)
+}
+
+/// A ghost button in given colours: text, hover background, hover text.
+pub fn ghost_in(id: impl Into<SharedString>, fg: Hsla, hover: Hsla, hover_fg: Hsla) -> Stateful<Div> {
     base(id)
         .h(px(26.))
         .px(px(8.))
         .gap(px(6.))
         .rounded(px(6.))
-        .text_color(t.tx2)
+        .text_color(fg)
         .text_size(text::control())
         .font_weight(FontWeight::MEDIUM)
-        .hover(move |s| s.bg(hover).text_color(tx))
+        .hover(move |s| s.bg(hover).text_color(hover_fg))
 }
 
 /// The solid accent button: the one action a surface is for.
 pub fn primary(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
     let fill = t.accent_fill;
-    btn(id, t)
-        .bg(fill)
-        .border_color(fill)
-        .text_color(gpui::white())
-        .hover(move |s| s.bg(fill.opacity(0.9)))
+    bordered(id, fill, fill, gpui::white(), fill.opacity(0.9))
 }
 
 /// A solid red button.
 pub fn danger(id: impl Into<SharedString>, t: &Theme) -> Stateful<Div> {
     let fill = t.err_fill;
-    btn(id, t)
-        .bg(fill)
-        .border_color(fill)
-        .text_color(gpui::white())
-        .hover(move |s| s.bg(fill.opacity(0.9)))
+    bordered(id, fill, fill, gpui::white(), fill.opacity(0.9))
 }
 
 /// A 28×26 icon button.

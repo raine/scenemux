@@ -72,16 +72,7 @@ impl SceneWindow {
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
-                    if e.click_count == 2
-                        && let Some(t) = this.time_at(e.position.x)
-                    {
-                        let id = this.segment_at(t).map(|s| s.id.clone());
-                        this.toggle_loop_of(id, cx);
-                        return;
-                    }
-                    this.ret = None;
-                    this.scrubbing = true;
-                    this.scrub_to(e.position.x, cx);
+                    this.on_timeline_press(e, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
@@ -100,7 +91,37 @@ impl SceneWindow {
                     .size_full(),
             );
 
-        // Ruler. Labels under the playhead's head are hidden.
+        // The looped range: a shade on the ruler with a handle at each end.
+        let ends: Vec<f64> = self.range.map_or(vec![], |(a, b)| vec![a / dur * width, b / dur * width]);
+        if let Some((a, b)) = self.range {
+            let shade = t.accent.opacity(if t.dark { 0.14 } else { 0.10 });
+            let handle = |left: f64| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .h(px(RULER_H))
+                    .left(px(left as f32 - 1.5))
+                    .w(px(3.))
+                    .rounded(px(2.))
+                    .bg(t.accent)
+            };
+            tl = tl
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .h(px(RULER_H))
+                        .left(frac(a))
+                        .w(relative(((b - a) / dur) as f32))
+                        .rounded(px(2.))
+                        .bg(shade),
+                )
+                .child(handle(a / dur * width))
+                .child(handle(b / dur * width));
+        }
+
+        // Ruler. Labels under the playhead's head or a range handle are
+        // hidden.
         let (major, minor) = tick_steps(width / dur);
         let head_x = now / dur * width;
         let n = (dur / minor).round() as i64;
@@ -111,8 +132,12 @@ impl SceneWindow {
             }
             let is_major = ((s / major) - (s / major).round()).abs() < 1e-6;
             let x = s / dur * width;
-            let label = (is_major && s < dur && !(head_x + 7.0 > x + 4.0 && head_x - 7.0 < x + 34.0))
-                .then(|| ruler_label(s));
+            let covered = |p: f64, r: f64| p + r > x + 4.0 && p - r < x + 34.0;
+            let label = (is_major
+                && s < dur
+                && !covered(head_x, 7.0)
+                && !ends.iter().any(|e| covered(*e, 5.0)))
+            .then(|| ruler_label(s));
             tl = tl.child(
                 div()
                     .absolute()
@@ -204,6 +229,7 @@ impl SceneWindow {
         };
         let dur = m.duration.max(0.001);
         let current = self.segment_at(now).map(|s| s.id.clone());
+        let looped_id = self.looped_segment().map(|s| s.id.clone());
         let mut row = div()
             .absolute()
             .left_0()
@@ -211,7 +237,7 @@ impl SceneWindow {
             .top(px(SEGS_TOP))
             .h(px(SEGS_H));
         for s in &m.segments {
-            let looped = self.loop_id.as_ref() == Some(&s.id);
+            let looped = looped_id.as_deref() == Some(s.id.as_str());
             let here = current.as_ref() == Some(&s.id);
             let w = (s.end - s.start) / dur * width - 2.0;
             let (bg, line, fg) = if looped {
@@ -259,6 +285,73 @@ impl SceneWindow {
             );
         }
         row
+    }
+
+    /// A press on the timeline. On the ruler it grabs a range handle, the
+    /// playhead (within 7 px), or starts a range; on the segments it
+    /// scrubs, and a double-click loops the segment.
+    fn on_timeline_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        let Some(at) = self.time_at(e.position.x) else { return };
+        let b = self.track.get();
+        let on_ruler = e.position.y - b.origin.y < px(RULER_H + 2.);
+        if !on_ruler && e.click_count == 2 {
+            let id = self.segment_at(at).map(|s| s.id.clone());
+            self.toggle_loop_of(id, cx);
+            return;
+        }
+        self.ret = None;
+        let dur = self.meta.as_ref().map_or(1.0, |m| m.duration.max(0.001));
+        let x_of = |t: f64| b.origin.x + b.size.width * (t / dur) as f32;
+        let near = |t: f64, r: f32| (e.position.x - x_of(t)).abs() <= px(r);
+        let drag = match self.range {
+            Some((a, _)) if on_ruler && near(a, 5.5) => TlDrag::End { start: true },
+            Some((_, z)) if on_ruler && near(z, 5.5) => TlDrag::End { start: false },
+            _ if !on_ruler || near(self.current_t(), 7.) => TlDrag::Scrub,
+            _ => TlDrag::Range {
+                anchor: at,
+                from: e.position.x,
+                moved: false,
+            },
+        };
+        self.tl_drag = Some(drag);
+        if let TlDrag::Scrub = drag {
+            self.scrub_to(e.position.x, cx);
+        }
+    }
+
+    pub(super) fn on_timeline_drag(&mut self, drag: TlDrag, x: Pixels, cx: &mut Context<Self>) {
+        let Some(at) = self.time_at(x) else { return };
+        match drag {
+            TlDrag::Scrub => self.scrub_to(x, cx),
+            TlDrag::Range { anchor, from, moved } => {
+                if !moved && (x - from).abs() < px(3.) {
+                    return;
+                }
+                self.tl_drag = Some(TlDrag::Range {
+                    anchor,
+                    from,
+                    moved: true,
+                });
+                self.set_range(Some((anchor, at)));
+                let (a, b) = self.bounds();
+                let t = self.current_t();
+                if t < a || t > b {
+                    self.seek(a);
+                }
+                cx.notify();
+            }
+            TlDrag::End { start } => {
+                let Some((a, b)) = self.range else { return };
+                let fr = 1.0 / self.fps();
+                let r = if start { (at.min(b - fr), b) } else { (a, at.max(a + fr)) };
+                self.set_range(Some(r));
+                let t = self.current_t();
+                if t < r.0 || t > r.1 {
+                    self.seek(r.0);
+                }
+                cx.notify();
+            }
+        }
     }
 
     /// The time and segment under the pointer, over the transport: never

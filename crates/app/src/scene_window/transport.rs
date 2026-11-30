@@ -206,24 +206,23 @@ impl SceneWindow {
     }
 
     fn render_loop_button(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let looped = self
-            .loop_id
-            .as_ref()
-            .and_then(|id| self.meta.as_ref()?.segments.iter().find(|s| &s.id == id))
-            .map(|s| s.name().to_string());
-        let on = looped.is_some();
-        let label = looped.unwrap_or_else(|| {
-            if self.meta.as_ref().is_some_and(|m| m.segments.is_empty()) {
+        let on = self.range.is_some();
+        let label = match (self.looped_segment(), self.range) {
+            (Some(s), _) => s.name().to_string(),
+            (None, Some((a, b))) => format!("{}–{}", tc(a), tc(b)),
+            (None, None) if self.meta.as_ref().is_some_and(|m| m.segments.is_empty()) => {
                 "Whole scene".into()
-            } else {
-                "Loop".into()
             }
-        });
+            (None, None) => "Loop".into(),
+        };
         let (accent, accent_bg) = (t.accent, t.accent_bg);
-        ui::ghost("loop", t)
-            .flex_shrink(1.)
+        let b = if on {
+            ui::ghost_in("loop", accent, accent_bg, accent).bg(accent_bg)
+        } else {
+            ui::ghost("loop", t)
+        };
+        b.flex_shrink(1.)
             .min_w_0()
-            .when(on, |d| d.bg(accent_bg).text_color(accent).hover(move |s| s.bg(accent_bg).text_color(accent)))
             .child(ui::icon("loop", 14., if on { t.accent } else { t.tx2 }))
             .child(div().min_w_0().truncate().child(label))
             .when(on, |d| {
@@ -242,7 +241,7 @@ impl SceneWindow {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            this.set_loop(None);
+                            this.set_range(None);
                             cx.notify();
                         })),
                 )

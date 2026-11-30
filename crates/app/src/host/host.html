@@ -47,7 +47,7 @@ let pad = 16;
 let frame = null, loading = null, latest = 0, gen = 0;
 let scene = null; // { seek, duration, segments, win }
 let FPS = 60;
-let t = 0, speed = 1, playing = false, loopId = null, cmd = 0;
+let t = 0, speed = 1, playing = false, loop = null, cmd = 0; // loop: [a, b] seconds
 let drawnF = -1, lastSeekErr = null;
 const clock = createClock();
 
@@ -65,9 +65,13 @@ function fit() {
 addEventListener('resize', fit);
 
 // ---------- Drawing ----------
-const range = () => {
-  const seg = loopId != null && scene?.segments.find((s) => s.id === loopId);
-  return seg ? [seg.start, seg.end] : [0, scene?.duration ?? 0];
+const range = () => (loop ? loop : [0, scene?.duration ?? 0]);
+// A loop inside the scene's length and at least a frame long, or null.
+const fitLoop = (r) => {
+  if (!Array.isArray(r)) return null;
+  const end = scene ? scene.duration : Infinity;
+  const a = Math.max(0, Math.min(+r[0], end)), b = Math.max(0, Math.min(+r[1], end));
+  return b - a >= 1 / FPS ? [a, b] : null;
 };
 // The line of the first stack frame in the scene, from a WebKit stack.
 function where(stack) {
@@ -95,7 +99,7 @@ function draw(force = false) {
   }
   if (marks.notes.length) renderMarks();
 }
-const postState = () => post({ type: 'state', gen, cmd, t, frame: Math.round(t * FPS), playing, speed, loop: loopId });
+const postState = () => post({ type: 'state', gen, cmd, t, frame: Math.round(t * FPS), playing, speed, loop });
 
 // ---------- Playback ----------
 let ticking = false, lastPost = 0;
@@ -154,7 +158,7 @@ async function mount(next, g) {
     .map((s) => ({ id: String(s.id ?? ''), label: s.label == null ? null : String(s.label), start: +s.start, end: +s.end }));
   scene = { seek: w.seek, duration: +w.DURATION, segments, win: w };
   FPS = Number(w.FPS) > 0 ? Number(w.FPS) : 60;
-  if (loopId != null && !segments.some((s) => s.id === loopId)) loopId = null;
+  loop = fitLoop(loop);
   clampT();
   drawnF = -1;
   draw(true);
@@ -234,7 +238,7 @@ window.host = {
     pad = o.pad ?? pad;
     t = Math.max(0, Number(o.t) || 0);
     speed = Number(o.speed) || 1;
-    loopId = o.loop ?? null;
+    loop = Array.isArray(o.loop) ? [+o.loop[0], +o.loop[1]] : null;
     fit();
   },
   load(g, url, timeoutMs) { load(g, url, timeoutMs); },
@@ -255,9 +259,8 @@ window.host = {
     postState();
   },
   setSpeed(s) { speed = s; clock.reset(t, s); postState(); },
-  setLoop(id) {
-    loopId = id;
-    if (loopId != null && scene && !scene.segments.some((s) => s.id === loopId)) loopId = null;
+  setLoop(r) {
+    loop = fitLoop(r);
     clock.reset(t);
     postState();
   },

@@ -46,9 +46,8 @@ pub const SPEEDS: [f64; 4] = [0.25, 0.5, 1.0, 2.0];
 pub struct ProjectState {
     pub t: f64,
     pub speed: f64,
-    /// The looped segment's id.
-    #[serde(rename = "loop")]
-    pub loop_segment: Option<String>,
+    /// The looped range in seconds.
+    pub range: Option<[f64; 2]>,
     /// The window's content size in points.
     pub window: Option<[f32; 2]>,
     /// Whether the side column is open.
@@ -67,7 +66,7 @@ impl Default for ProjectState {
         Self {
             t: 0.0,
             speed: 1.0,
-            loop_segment: None,
+            range: None,
             window: None,
             column: true,
             chat_width: CHAT_WIDTH.1,
@@ -90,6 +89,11 @@ impl ProjectState {
             && !(w.is_finite() && h.is_finite() && w >= 200.0 && h >= 150.0)
         {
             self.window = None;
+        }
+        if let Some([a, b]) = self.range
+            && !(a.is_finite() && b.is_finite() && a >= 0.0 && b > a)
+        {
+            self.range = None;
         }
         self.chat_width = if self.chat_width.is_finite() {
             self.chat_width.clamp(CHAT_WIDTH.0, CHAT_WIDTH.2)
@@ -204,7 +208,7 @@ mod tests {
         let s = ProjectState {
             t: 4.25,
             speed: 0.5,
-            loop_segment: Some("intro".into()),
+            range: Some([1.5, 4.0]),
             window: Some([1200.0, 800.0]),
             column: false,
             chat_width: 480.0,

@@ -383,8 +383,8 @@ impl SceneWindow {
         if let Some((x0, w0)) = self.chat_drag {
             self.chat_w = (w0 - f32::from(at.x - x0)).clamp(CHAT_WIDTH.0, CHAT_WIDTH.2);
             cx.notify();
-        } else if self.scrubbing {
-            self.scrub_to(at.x, cx);
+        } else if let Some(drag) = self.tl_drag {
+            self.on_timeline_drag(drag, at.x, cx);
         } else if let Mode::Drawing { drag: Some((a, _)) } = self.mode {
             self.mode = Mode::Drawing {
                 drag: Some((a, at)),
@@ -394,7 +394,9 @@ impl SceneWindow {
     }
 
     fn on_drag_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.scrubbing = false;
+        if let Some(TlDrag::Range { from, moved: false, .. }) = self.tl_drag.take() {
+            self.scrub_to(from, cx);
+        }
         if self.chat_drag.take().is_some() {
             self.persist(cx);
         }
@@ -500,6 +502,8 @@ impl Render for SceneWindow {
             .on_action(cx.listener(|this, _: &PrevSegment, _, cx| this.jump_segment(-1, cx)))
             .on_action(cx.listener(|this, _: &NextSegment, _, cx| this.jump_segment(1, cx)))
             .on_action(cx.listener(|this, _: &ToggleLoop, _, cx| this.toggle_loop_of(None, cx)))
+            .on_action(cx.listener(|this, _: &SetIn, _, cx| this.set_range_end(true, cx)))
+            .on_action(cx.listener(|this, _: &SetOut, _, cx| this.set_range_end(false, cx)))
             .on_action(cx.listener(|this, _: &GoToStart, _, cx| {
                 this.seek(0.0);
                 cx.notify();

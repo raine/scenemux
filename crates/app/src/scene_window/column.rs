@@ -190,12 +190,8 @@ impl SceneWindow {
                         if this.playing {
                             this.toggle_play(&TogglePlay, window, cx);
                         }
-                        if this.loop_id.is_some() {
-                            let (a, b) = this.range();
-                            if at < a || at > b {
-                                this.set_loop(None);
-                            }
-                        }
+                        this.ret = Some(this.current_t());
+                        this.leave_range_for(at);
                         this.seek(at);
                         cx.notify();
                     }))

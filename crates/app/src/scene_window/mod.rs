@@ -62,6 +62,8 @@ actions!(
         ReloadScene,
         CloseWindow,
         ToggleFullScreen,
+        SetIn,
+        SetOut,
     ]
 );
 
@@ -140,6 +142,18 @@ enum To {
     Chat,
 }
 
+/// A drag that started on the timeline.
+#[derive(Clone, Copy)]
+enum TlDrag {
+    /// Moving the playhead.
+    Scrub,
+    /// Drawing a range on the ruler from `anchor`; a press that doesn't
+    /// move is a click, which seeks.
+    Range { anchor: f64, from: Pixels, moved: bool },
+    /// Moving the range's start or end.
+    End { start: bool },
+}
+
 /// An error for the status line.
 struct Banner {
     /// The generation it belongs to, for closing it.
@@ -173,7 +187,8 @@ pub struct SceneWindow {
     t_at: Instant,
     playing: bool,
     speed: f64,
-    loop_id: Option<String>,
+    /// The looped range: a segment's bounds, or any span set on the ruler.
+    range: Option<(f64, f64)>,
     /// The number of the last command sent; older reports are ignored.
     cmd: u64,
     page_up: bool,
@@ -203,7 +218,8 @@ pub struct SceneWindow {
     hover_t: Option<f64>,
     /// Where the last jump left from, for the return chip.
     ret: Option<f64>,
-    scrubbing: bool,
+    /// What a pointer drag that started on the timeline is doing.
+    tl_drag: Option<TlDrag>,
     column: bool,
     /// The chat column's width, and the drag that is resizing it: the
     /// pointer's x and the width when it started.
@@ -337,7 +353,7 @@ impl SceneWindow {
             t_at: Instant::now(),
             playing: false,
             speed: state.speed,
-            loop_id: state.loop_segment,
+            range: state.range.map(|[a, b]| (a, b)),
             cmd: 0,
             page_up: false,
             reload: Reload::default(),
@@ -357,7 +373,7 @@ impl SceneWindow {
             hover_note: None,
             hover_t: None,
             ret: None,
-            scrubbing: false,
+            tl_drag: None,
             column: state.column,
             chat_w: state.chat_width,
             chat_drag: None,
@@ -446,7 +462,7 @@ impl SceneWindow {
             "hello" => {
                 self.page_up = true;
                 let init =
-                    json!({ "pad": PAD, "t": self.t, "speed": self.speed, "loop": self.loop_id });
+                    json!({ "pad": PAD, "t": self.t, "speed": self.speed, "loop": self.range.map(|(a, b)| [a, b]) });
                 self.command(&format!("init({init})"));
                 self.send_theme(cx);
                 self.start_load(cx);
@@ -460,7 +476,9 @@ impl SceneWindow {
                 let was_playing = self.playing;
                 self.playing = v["playing"].as_bool().unwrap_or(false);
                 self.speed = v["speed"].as_f64().unwrap_or(self.speed);
-                self.loop_id = v["loop"].as_str().map(str::to_string);
+                self.range = v["loop"]
+                    .as_array()
+                    .and_then(|r| Some((r.first()?.as_f64()?, r.get(1)?.as_f64()?)));
                 if !self.playing || !was_playing {
                     self.persist(cx);
                 }
@@ -694,12 +712,7 @@ impl SceneWindow {
             self.playing = false;
             self.command("pause()");
         }
-        if self.loop_id.is_some() {
-            let (a, b) = self.range();
-            if t < a || t > b {
-                self.set_loop(None);
-            }
-        }
+        self.leave_range_for(t);
         self.seek(t);
         cx.notify();
     }
@@ -797,14 +810,32 @@ impl SceneWindow {
         self.meta.as_ref().map_or(60.0, |m| m.fps)
     }
 
-    fn range(&self) -> (f64, f64) {
+    /// Where playback runs: the looped range, else the whole scene.
+    fn bounds(&self) -> (f64, f64) {
         let Some(m) = &self.meta else {
             return (0.0, 0.0);
         };
-        self.loop_id
-            .as_ref()
-            .and_then(|id| m.segments.iter().find(|s| &s.id == id))
-            .map_or((0.0, m.duration), |s| (s.start, s.end))
+        self.range.unwrap_or((0.0, m.duration))
+    }
+
+    /// The segment whose bounds are the looped range.
+    fn looped_segment(&self) -> Option<&Segment> {
+        let (a, b) = self.range?;
+        let half = 0.5 / self.fps();
+        self.meta
+            .as_ref()?
+            .segments
+            .iter()
+            .find(|s| (s.start - a).abs() < half && (s.end - b).abs() < half)
+    }
+
+    /// Stops looping when `t` is outside the range.
+    fn leave_range_for(&mut self, t: f64) {
+        if let Some((a, b)) = self.range
+            && (t < a || t > b)
+        {
+            self.set_range(None);
+        }
     }
 
     /// The playhead time, extrapolated between the page's reports.
@@ -812,7 +843,7 @@ impl SceneWindow {
         if !self.playing || self.meta.is_none() {
             return self.t;
         }
-        let (a, b) = self.range();
+        let (a, b) = self.bounds();
         let t = self.t + self.t_at.elapsed().as_secs_f64() * self.speed;
         if t >= b && b > a {
             a + (t - a) % (b - a)
@@ -834,15 +865,33 @@ impl SceneWindow {
     }
 
     fn seek(&mut self, t: f64) {
-        let (a, b) = self.range();
+        let (a, b) = self.bounds();
         let t = t.clamp(a, b.max(a));
         self.set_t(t);
         self.command(&format!("seek({})", notes::js_number(t)));
     }
 
-    fn set_loop(&mut self, id: Option<String>) {
-        self.loop_id = id;
-        self.command(&format!("setLoop({})", json!(self.loop_id)));
+    fn set_range(&mut self, r: Option<(f64, f64)>) {
+        let r = r.map(|(a, b)| (a.min(b), a.max(b))).filter(|(a, b)| b - a >= 0.5 / self.fps());
+        self.range = r;
+        self.command(&format!(
+            "setLoop({})",
+            json!(r.map(|(a, b)| [notes::round3(a), notes::round3(b)]))
+        ));
+    }
+
+    /// Sets the range's start (`I`) or end (`O`) at the playhead. With no
+    /// range the other end is the current segment's, else the scene's.
+    fn set_range_end(&mut self, start: bool, cx: &mut Context<Self>) {
+        let Some(m) = &self.meta else { return };
+        let t = self.current_t();
+        let (a, b) = self.range.unwrap_or_else(|| {
+            self.segment_at(t)
+                .map_or((0.0, m.duration), |s| (s.start, s.end))
+        });
+        let r = if start { (t, b.max(t)) } else { (a.min(t), t) };
+        self.set_range(Some(r));
+        cx.notify();
     }
 
     fn toggle_play(&mut self, _: &TogglePlay, _: &mut Window, cx: &mut Context<Self>) {
@@ -867,7 +916,7 @@ impl SceneWindow {
             return;
         }
         let fps = self.fps();
-        let (a, b) = self.range();
+        let (a, b) = self.bounds();
         let t = (((self.current_t() * fps).round() + frames) / fps).clamp(a, b);
         self.set_t(t);
         self.playing = false;
@@ -886,31 +935,36 @@ impl SceneWindow {
             .and_then(|s| m.segments.iter().position(|x| x.id == s.id))
             .unwrap_or(0) as isize;
         let target = m.segments[(cur + d).clamp(0, m.segments.len() as isize - 1) as usize].clone();
-        if self.loop_id.as_ref().is_some_and(|l| *l != target.id) {
-            self.set_loop(Some(target.id.clone()));
+        if self.looped_segment().is_some_and(|l| l.id != target.id) {
+            self.set_range(Some((target.start, target.end)));
+        } else {
+            self.leave_range_for(target.start);
         }
         self.seek(target.start);
         cx.notify();
     }
 
-    /// Loops a segment (the current one by default), or stops looping it.
+    /// Loops a segment (the current one by default), or clears the range.
     fn toggle_loop_of(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if id.is_none() && self.range.is_some() {
+            self.set_range(None);
+            cx.notify();
+            return;
+        }
         let t = self.current_t();
         let Some(id) = id.or_else(|| self.segment_at(t).map(|s| s.id.clone())) else {
             return;
         };
-        if self.loop_id.as_ref() == Some(&id) {
-            self.set_loop(None);
-        } else {
-            let seg = self
-                .meta
-                .as_ref()
-                .and_then(|m| m.segments.iter().find(|s| s.id == id))
-                .cloned();
-            self.set_loop(Some(id));
-            if let Some(seg) = seg
-                && (t < seg.start || t >= seg.end)
-            {
+        if self.looped_segment().is_some_and(|s| s.id == id) {
+            self.set_range(None);
+        } else if let Some(seg) = self
+            .meta
+            .as_ref()
+            .and_then(|m| m.segments.iter().find(|s| s.id == id))
+            .cloned()
+        {
+            self.set_range(Some((seg.start, seg.end)));
+            if t < seg.start || t >= seg.end {
                 self.seek(seg.start);
             }
         }
@@ -939,10 +993,10 @@ impl SceneWindow {
 
     fn scrub_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let Some(t) = self.time_at(x) else { return };
-        let (a, b) = self.range();
-        // Scrubbing outside the looped segment stops the loop.
-        if self.loop_id.is_some() && (t < a || t > b) {
-            self.set_loop(None);
+        let (a, b) = self.bounds();
+        // Scrubbing outside the looped range stops the loop.
+        if self.range.is_some() && (t < a || t > b) {
+            self.set_range(None);
         }
         self.seek(t);
         cx.notify();
@@ -985,6 +1039,8 @@ impl SceneWindow {
             self.stop_annotating(window, cx);
         } else if self.dismissed != self.banner().map(|b| b.generation) {
             self.dismissed = self.banner().map(|b| b.generation);
+        } else if self.range.is_some() {
+            self.set_range(None);
         }
         cx.notify();
     }
@@ -1267,7 +1323,7 @@ impl SceneWindow {
         ProjectState {
             t: round3(self.current_t()),
             speed: self.speed,
-            loop_segment: self.loop_id.clone(),
+            range: self.range.map(|(a, b)| [a, b]),
             window: self.size,
             column: self.column,
             chat_width: self.chat_w,
