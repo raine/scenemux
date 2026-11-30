@@ -16,6 +16,7 @@ use crate::ipc::{self, ChatOpen, Incoming, Reply, Request};
 use crate::scene_window::{self, *};
 use crate::store::Store;
 use crate::text_input;
+use crate::start;
 
 actions!(scenemux_app, [Open, Quit]);
 
@@ -24,6 +25,11 @@ actions!(scenemux_app, [Open, Quit]);
 struct Windows(Vec<(PathBuf, WindowHandle<SceneWindow>)>);
 
 impl Global for Windows {}
+
+/// The start window, while it's open.
+struct StartWindow(WindowHandle<start::Start>);
+
+impl Global for StartWindow {}
 
 /// Runs the app, unless one is running already, in which case it is asked
 /// to come forward.
@@ -77,7 +83,7 @@ fn run() -> Result<()> {
     let application = gpui_platform::application().with_assets(Assets);
     application.on_reopen(|cx| {
         if windows(cx).is_empty() {
-            prompt_for_scene(cx);
+            show_start(cx);
         }
     });
     application.run(move |cx: &mut App| {
@@ -92,7 +98,10 @@ fn run() -> Result<()> {
             cx.global_mut::<Windows>()
                 .0
                 .retain(|(_, h)| h.window_id() != id);
-            if cx.global::<Windows>().0.is_empty() && !cx.has_global::<Prompting>() {
+            if cx.try_global::<StartWindow>().is_some_and(|s| s.0.window_id() == id) {
+                cx.remove_global::<StartWindow>();
+            }
+            if nothing_open(cx) && !cx.has_global::<Prompting>() {
                 cx.quit();
             }
         })
@@ -113,10 +122,10 @@ fn run() -> Result<()> {
         })
         .detach();
         cx.activate(true);
-        // Nothing asks for a scene when macOS opens the app, so ask the user,
-        // as `scenemux open` without a scene does.
+        // Nothing names a scene when macOS opens the app, so offer one, as
+        // `scenemux open` without a scene does.
         if launched_as_app() {
-            prompt_for_scene(cx);
+            show_start(cx);
         }
     });
     Ok(())
@@ -141,7 +150,7 @@ fn handle(request: Request, cx: &mut App) -> Reply {
                         h.update(cx, |_, window, _| window.activate_window()).ok();
                     });
                 }
-                None => prompt_for_scene(cx),
+                None => show_start(cx),
             }
             Ok(None)
         }
@@ -186,8 +195,37 @@ pub fn open_scene(scene: &Path, chat: ChatOpen, cx: &mut App) -> Result<Option<S
     }
     let key = served.scene.clone();
     let handle = scene_window::open(served, cx)?;
+    Store::touch(cx, &key);
     cx.global_mut::<Windows>().0.push((key, handle));
+    if let Some(s) = cx.try_global::<StartWindow>().map(|s| s.0) {
+        cx.remove_global::<StartWindow>();
+        // The start window may be what's opening the scene, so it closes
+        // once that update is over.
+        cx.defer(move |cx| {
+            s.update(cx, |_, window, _| window.remove_window()).ok();
+        });
+    }
     Ok(note)
+}
+
+/// Whether no window is open: no scene, and no start window.
+fn nothing_open(cx: &App) -> bool {
+    cx.global::<Windows>().0.is_empty() && !cx.has_global::<StartWindow>()
+}
+
+/// Brings the start window forward, opening it if needed.
+fn show_start(cx: &mut App) {
+    if let Some(s) = cx.try_global::<StartWindow>().map(|s| s.0) {
+        s.update(cx, |_, window, _| window.activate_window()).ok();
+        return;
+    }
+    match start::open(cx) {
+        Ok(h) => cx.set_global(StartWindow(h)),
+        Err(e) => {
+            eprintln!("scenemux: {e:#}");
+            prompt_for_scene(cx);
+        }
+    }
 }
 
 /// Set while the open panel is up, so closing the last window then doesn't
@@ -195,7 +233,7 @@ pub fn open_scene(scene: &Path, chat: ChatOpen, cx: &mut App) -> Result<Option<S
 struct Prompting;
 impl Global for Prompting {}
 
-fn prompt_for_scene(cx: &mut App) {
+pub fn prompt_for_scene(cx: &mut App) {
     if cx.has_global::<Prompting>() {
         return;
     }
@@ -215,7 +253,7 @@ fn prompt_for_scene(cx: &mut App) {
             {
                 eprintln!("scenemux: {e:#}");
             }
-            if windows(cx).is_empty() {
+            if nothing_open(cx) {
                 cx.quit();
             }
         });
@@ -257,6 +295,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-e", RenderScene, Some("Player")),
         KeyBinding::new("cmd-enter", StartRender, Some("Player")),
         KeyBinding::new("cmd-w", CloseWindow, Some("Player")),
+        KeyBinding::new("cmd-w", CloseWindow, Some("Start")),
+        KeyBinding::new("cmd-n", start::NewScene, Some("Start")),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, Some("Player")),
         KeyBinding::new("cmd-o", Open, None),
         KeyBinding::new("cmd-q", Quit, None),

@@ -14,6 +14,7 @@ pub mod notes;
 pub mod reload;
 mod scene_window;
 pub mod state;
+mod start;
 mod store;
 mod text_input;
 mod theme;

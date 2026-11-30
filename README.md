@@ -85,8 +85,10 @@ app mock. The rendering commands take `--root` to serve another directory.
 
 `scenemux open [scene]` opens the scene in the app, starting the app if it
 isn't running, or brings the scene's window forward if it's already open.
-Each scene gets one window. Opening the app from Finder or the Dock asks for a
-scene. The app keeps each scene's time, speed, loop, window size, notes and
+Each scene gets one window. Opening the app from Finder or the Dock, or
+`scenemux open` from a folder with no scene, shows a start window: drop a
+scene on it, choose one, reopen a recent one, or start a new one from the
+`scenemux init` template (⌘N). The app keeps each scene's time, speed, loop, window size, notes and
 chat in `~/Library/Application Support/scenemux/`.
 
 - Space plays, ←/→ step a frame (⇧: a second), [ and ] jump between segments,

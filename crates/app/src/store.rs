@@ -48,6 +48,12 @@ impl Store {
         if !store.projects.set(scene, state) {
             return;
         }
+        Self::mark_dirty(cx);
+    }
+
+    /// Saves the state a moment from now.
+    fn mark_dirty(cx: &mut App) {
+        let store = cx.global_mut::<Store>();
         store.dirty = true;
         if store.saving.is_some() {
             return;
@@ -64,6 +70,19 @@ impl Store {
             });
         });
         cx.global_mut::<Store>().saving = Some(task);
+    }
+
+    /// Records that `scene` was opened now, for the recent scenes.
+    pub fn touch(cx: &mut App, scene: &Path) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        cx.global_mut::<Store>().projects.touch(scene, now);
+        Self::mark_dirty(cx);
+    }
+
+    pub fn recent(cx: &App, n: usize) -> Vec<(PathBuf, u64)> {
+        cx.global::<Store>().projects.recent(n)
     }
 
     /// Writes pending changes now, as the app quits.

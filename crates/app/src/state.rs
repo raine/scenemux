@@ -109,6 +109,9 @@ impl ProjectState {
 pub struct Projects {
     #[serde(default)]
     projects: BTreeMap<PathBuf, ProjectState>,
+    /// When each scene was last opened, in seconds since the epoch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    opened: BTreeMap<PathBuf, u64>,
 }
 
 impl Projects {
@@ -157,6 +160,25 @@ impl Projects {
         }
         self.projects.insert(scene.to_path_buf(), state);
         true
+    }
+
+    /// Records that `scene` was opened at `now`.
+    pub fn touch(&mut self, scene: &Path, now: u64) {
+        self.opened.insert(scene.to_path_buf(), now);
+    }
+
+    /// Up to `n` scenes that still exist, the most recently opened first,
+    /// with when they were opened.
+    pub fn recent(&self, n: usize) -> Vec<(PathBuf, u64)> {
+        let mut v: Vec<_> = self
+            .opened
+            .iter()
+            .filter(|(p, _)| p.is_file())
+            .map(|(p, t)| (p.clone(), *t))
+            .collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.truncate(n);
+        v
     }
 
     pub fn to_json(&self) -> Vec<u8> {
@@ -221,6 +243,21 @@ mod tests {
         let p = Projects::load(dir.path());
         assert_eq!(p.get(a), s);
         assert_eq!(p.get(b), ProjectState::default());
+    }
+
+    #[test]
+    fn recent_lists_existing_scenes_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.html"), dir.path().join("b.html"));
+        std::fs::write(&a, "").unwrap();
+        std::fs::write(&b, "").unwrap();
+        let mut p = Projects::default();
+        p.touch(&a, 10);
+        p.touch(&b, 20);
+        p.touch(Path::new("/gone/scene.html"), 30);
+        save(dir.path(), &p.to_json()).unwrap();
+        let p = Projects::load(dir.path());
+        assert_eq!(p.recent(5), vec![(b, 20), (a, 10)]);
     }
 
     #[test]
