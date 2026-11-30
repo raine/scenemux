@@ -65,6 +65,8 @@ pub struct ChatPanel {
     instance: u64,
     transcript: Transcript,
     list: ListState,
+    /// Whether the list ends with the row that says the agent is at work.
+    activity_shown: bool,
     composer: Entity<TextInput>,
     focus: FocusHandle,
     /// Annotations attached to the next message.
@@ -123,6 +125,7 @@ impl ChatPanel {
             instance: 0,
             transcript: Transcript::default(),
             list,
+            activity_shown: false,
             composer: cx.new(|cx| TextInput::multiline("Ask the agent…", 8, cx)),
             focus: cx.focus_handle(),
             chips: vec![],
@@ -290,12 +293,68 @@ impl ChatPanel {
         cx.notify();
     }
 
-    /// Tells the list which rows changed.
+    /// Tells the list which rows changed, including the activity row after
+    /// the transcript.
     fn sync_list(&mut self) {
-        let old = self.list.item_count();
+        let rows = self.list.item_count();
+        let old = rows - usize::from(self.activity_shown);
+        let want = self.needs_activity_row();
+        let items = self.transcript.items.len();
         if let Some(from) = self.transcript.take_change(old) {
-            self.list.splice(from..old, self.transcript.items.len() - from);
+            self.list.splice(from..rows, items - from + usize::from(want));
+        } else if want != self.activity_shown {
+            self.list.splice(items..rows, usize::from(want));
         }
+        self.activity_shown = want;
+    }
+
+    /// A streamed reply and a running tool show their own progress; the row
+    /// covers the waits between them.
+    fn needs_activity_row(&self) -> bool {
+        let t = &self.transcript;
+        t.compacting
+            || (t.busy
+                && match t.items.last() {
+                    Some(Item::Assistant { .. }) => false,
+                    Some(Item::Tool(tool)) => !tool.running(),
+                    _ => true,
+                })
+    }
+
+    /// The row at the end of the chat while the agent works, its label
+    /// lit by a wave that crosses it.
+    fn render_activity_row(&self) -> AnyElement {
+        let t = theme_now();
+        let label: SharedString = if self.transcript.compacting {
+            "Compacting the conversation…".into()
+        } else if self.state.is_none() {
+            format!("Starting {}…", self.record.backend.short_name()).into()
+        } else {
+            "Thinking…".into()
+        };
+        // Resolve the muted colour onto the panel so the wave can reach
+        // full contrast.
+        let base = t.panel.blend(t.tx3);
+        let lit = t.tx;
+        div()
+            .px(px(14.))
+            .pt(px(8.))
+            .pb(px(12.))
+            .text_size(text::body())
+            .text_color(base)
+            .with_animation(
+                "activity",
+                Animation::new(Duration::from_secs_f32(WAVE_PERIOD)).repeat(),
+                move |row, phase| {
+                    let highlights = label.char_indices().enumerate().map(|(i, (at, c))| {
+                        let w = wave(phase * WAVE_PERIOD - i as f32 * WAVE_STAGGER);
+                        let style = HighlightStyle { color: Some(lit.opacity(w)), ..Default::default() };
+                        (at..at + c.len_utf8(), style)
+                    });
+                    row.child(gpui::StyledText::new(label.clone()).with_highlights(highlights))
+                },
+            )
+            .into_any_element()
     }
 
     /// Attaches an annotation to the next message, with its text in the
@@ -696,6 +755,25 @@ fn chip_btn(id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
 }
 
 /// A dot that fades in and out while something runs.
+/// How long the wave takes to cross the activity label.
+const WAVE_PERIOD: f32 = 1.8;
+/// How far behind its predecessor each letter of the label brightens.
+const WAVE_STAGGER: f32 = 0.045;
+
+/// The wave's brightness at `time` seconds: rises over the first 15% of
+/// each period, settles by 40%, then rests.
+fn wave(time: f32) -> f32 {
+    let p = time.rem_euclid(WAVE_PERIOD) / WAVE_PERIOD;
+    let rise = if p < 0.15 {
+        p / 0.15
+    } else if p < 0.4 {
+        1. - (p - 0.15) / 0.25
+    } else {
+        0.
+    };
+    rise * rise * (3. - 2. * rise)
+}
+
 fn pulse(id: &'static str, size: f32, color: gpui::Hsla) -> AnyElement {
     div()
         .flex_none()
@@ -745,23 +823,13 @@ impl ChatPanel {
         let t = theme_now();
         let busy = self.transcript.busy;
         let name = self.record.backend.name();
-        let dot = if busy {
-            pulse("adot", 8., t.agent)
-        } else {
-            div()
-                .flex_none()
-                .size(px(8.))
-                .rounded_full()
-                .bg(if self.problem.is_some() { t.err } else { t.tx3 })
-                .into_any_element()
+        // The Claude starburst's thin rays need more room than pi's solid
+        // blocks to look the same size.
+        let (mark, mark_size) = match self.record.backend {
+            Backend::Claude => ("claude-code", 14.),
+            Backend::Pi => ("pi", 12.),
         };
-        let status = if self.transcript.compacting {
-            "compacting…"
-        } else if busy {
-            "working…"
-        } else {
-            ""
-        };
+        let mark = ui::icon(mark, mark_size, if self.problem.is_some() { t.err } else { t.tx2 });
         let context = self.transcript.context.map(|n| {
             if n >= 1000 {
                 format!("{}k", n / 1000)
@@ -801,9 +869,8 @@ impl ChatPanel {
             .pr(px(8.))
             .border_b_1()
             .border_color(t.line)
-            .child(dot)
+            .child(mark)
             .child(title)
-            .child(muted(status).text_size(px(11.5)))
             .child(div().flex_1())
             .children(context.map(|c| muted(c).text_size(px(11.5)).flex_none()))
             .child(
@@ -974,7 +1041,11 @@ impl ChatPanel {
     fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme_now();
         let Some(item) = self.transcript.items.get(ix) else {
-            return div().into_any_element();
+            return if ix == self.transcript.items.len() && self.activity_shown {
+                self.render_activity_row()
+            } else {
+                div().into_any_element()
+            };
         };
         let body = match item {
             Item::User { text, images, .. } => {
@@ -1389,6 +1460,9 @@ impl ChatPanel {
 
 impl Render for ChatPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.needs_activity_row() != self.activity_shown {
+            self.sync_list();
+        }
         if let Some(p) = &mut self.pacing {
             p.frame(self.transcript.busy);
             if self.transcript.busy {

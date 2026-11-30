@@ -1,5 +1,6 @@
-//! The app's icons, embedded: 16×16 glyphs. A path prefixed `F:` is filled;
-//! the rest are 1.5 px strokes with round caps and joins.
+//! The app's icons, embedded: 16×16 glyphs, where a path prefixed `F:` is
+//! filled and the rest are 1.5 px strokes with round caps and joins, and the
+//! agents' marks from their SVG files.
 
 use std::borrow::Cow;
 
@@ -46,6 +47,12 @@ const ICONS: &[(&str, &str)] = &[
     ("arrowDown", "M8 3v9.5M4 8.5l4 4 4-4"),
 ];
 
+/// Marks drawn from their own SVG files: the agents' logos.
+const FILES: &[(&str, &[u8])] = &[
+    ("claude-code", include_bytes!("../assets/icons/claude-code.svg")),
+    ("pi", include_bytes!("../assets/icons/pi.svg")),
+];
+
 /// `icons/<name>.svg`
 pub fn icon(name: &str) -> SharedString {
     format!("icons/{name}.svg").into()
@@ -83,6 +90,9 @@ impl AssetSource for Assets {
         let name = path
             .strip_prefix("icons/")
             .and_then(|p| p.strip_suffix(".svg"));
+        if let Some((_, bytes)) = FILES.iter().find(|(n, _)| Some(*n) == name) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         Ok(ICONS
             .iter()
             .find(|(n, _)| Some(*n) == name)
@@ -92,7 +102,9 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         Ok(ICONS
             .iter()
-            .map(|(n, _)| icon(n))
+            .map(|(n, _)| n)
+            .chain(FILES.iter().map(|(n, _)| n))
+            .map(|n| icon(n))
             .filter(|p| p.starts_with(path))
             .collect())
     }
