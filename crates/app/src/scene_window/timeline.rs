@@ -1,7 +1,10 @@
 //! The timeline: a ruler whose tick spacing follows the zoom, the segments
 //! row, the kept notes and the playhead.
 
-use gpui::{AnyElement, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, canvas, div, px, relative};
+use gpui::{
+    AnyElement, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, canvas, div, px,
+    relative,
+};
 
 use super::transport::tc;
 use super::*;
@@ -57,7 +60,12 @@ fn seg_duration(d: f64) -> String {
 }
 
 impl SceneWindow {
-    pub(super) fn render_timeline(&self, now: f64, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_timeline(
+        &self,
+        now: f64,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let track_cell = self.track.clone();
         let dur = self.meta.as_ref().map_or(1.0, |m| m.duration.max(0.001));
         let width = f64::from(f32::from(self.track.get().size.width)).max(1.0);
@@ -92,7 +100,9 @@ impl SceneWindow {
             );
 
         // The looped range: a shade on the ruler with a handle at each end.
-        let ends: Vec<f64> = self.range.map_or(vec![], |(a, b)| vec![a / dur * width, b / dur * width]);
+        let ends: Vec<f64> = self
+            .range
+            .map_or(vec![], |(a, b)| vec![a / dur * width, b / dur * width]);
         if let Some((a, b)) = self.range {
             let shade = t.accent.opacity(if t.dark { 0.14 } else { 0.10 });
             let handle = |left: f64| {
@@ -124,7 +134,12 @@ impl SceneWindow {
         // hidden.
         let (major, minor) = tick_steps(width / dur);
         let head_x = now / dur * width;
-        let n = (dur / minor).round() as i64;
+        // Nothing to measure until the scene has loaded.
+        let n = if self.meta.is_some() {
+            (dur / minor).round() as i64
+        } else {
+            -1
+        };
         for i in 0..=n {
             let s = i as f64 * minor;
             if s > dur + 1e-6 {
@@ -194,29 +209,35 @@ impl SceneWindow {
         }
 
         // Playhead.
-        let tl = tl.child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(frac(now))
-                .w(px(1.))
-                .bg(t.tx)
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(px(-5.))
-                        .w(px(11.))
-                        .h(px(9.))
-                        .rounded_t(px(2.))
-                        .rounded_b(px(5.))
-                        .bg(t.tx),
-                ),
-        );
+        let tl = tl.when(self.meta.is_some(), |tl| {
+            tl.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(frac(now))
+                    .w(px(1.))
+                    .bg(t.tx)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(-5.))
+                            .w(px(11.))
+                            .h(px(9.))
+                            .rounded_t(px(2.))
+                            .rounded_b(px(5.))
+                            .bg(t.tx),
+                    ),
+            )
+        });
         div()
             .flex_none()
-            .h(px(if has_segments { TIMELINE_H } else { TIMELINE_BARE_H }))
+            .h(px(if has_segments {
+                TIMELINE_H
+            } else {
+                TIMELINE_BARE_H
+            }))
             .pt(px(4.))
             .pb(px(if has_segments { 12. } else { 10. }))
             .px(px(16.))
@@ -291,7 +312,9 @@ impl SceneWindow {
     /// playhead (within 7 px), or starts a range; on the segments it
     /// scrubs, and a double-click loops the segment.
     fn on_timeline_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
-        let Some(at) = self.time_at(e.position.x) else { return };
+        let Some(at) = self.time_at(e.position.x) else {
+            return;
+        };
         let b = self.track.get();
         let on_ruler = e.position.y - b.origin.y < px(RULER_H + 2.);
         if !on_ruler && e.click_count == 2 {
@@ -323,7 +346,11 @@ impl SceneWindow {
         let Some(at) = self.time_at(x) else { return };
         match drag {
             TlDrag::Scrub => self.scrub_to(x, cx),
-            TlDrag::Range { anchor, from, moved } => {
+            TlDrag::Range {
+                anchor,
+                from,
+                moved,
+            } => {
                 if !moved && (x - from).abs() < px(3.) {
                     return;
                 }
@@ -343,7 +370,11 @@ impl SceneWindow {
             TlDrag::End { start } => {
                 let Some((a, b)) = self.range else { return };
                 let fr = 1.0 / self.fps();
-                let r = if start { (at.min(b - fr), b) } else { (a, at.max(a + fr)) };
+                let r = if start {
+                    (at.min(b - fr), b)
+                } else {
+                    (a, at.max(a + fr))
+                };
                 self.set_range(Some(r));
                 let t = self.current_t();
                 if t < r.0 || t > r.1 {

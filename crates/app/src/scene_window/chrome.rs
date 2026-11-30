@@ -203,9 +203,9 @@ impl SceneWindow {
                         .text_size(text::meta())
                         .child("Cancel")
                         .child(ui::keycap("Esc", t))
-                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                            this.stop_annotating(w, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, w, cx| this.stop_annotating(w, cx)),
+                        ),
                 )
                 .into_any_element(),
             Status::Error(b) => {
@@ -221,6 +221,23 @@ impl SceneWindow {
                             .font_family(self.mono.clone())
                             .text_color(t.tx)
                             .child(b.detail),
+                    )
+                    .child(
+                        ui::ghost("errdetails", t)
+                            .h(px(22.))
+                            .text_size(text::meta())
+                            .child(if self.err_open {
+                                "Hide details"
+                            } else {
+                                "Details"
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.err_open = !this.err_open;
+                                if this.err_open {
+                                    this.column = true;
+                                }
+                                cx.notify();
+                            })),
                     )
                     .child(
                         ui::ghost("errcopy", t)
@@ -303,9 +320,9 @@ impl SceneWindow {
                         .text_size(text::meta())
                         .child("Discard")
                         .child(ui::keycap("Esc", t))
-                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                            this.stop_annotating(w, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, w, cx| this.stop_annotating(w, cx)),
+                        ),
                 )
                 .into_any_element(),
             Status::Normal => {
@@ -333,9 +350,11 @@ impl SceneWindow {
                             .text_color(t.tx2)
                             .child(self.inspect_line.clone().unwrap_or_default()),
                     )
-                    .children(self.flash.clone().map(|f| {
-                        div().flex_none().text_color(t.accent).child(f)
-                    }))
+                    .children(
+                        self.flash
+                            .clone()
+                            .map(|f| div().flex_none().text_color(t.accent).child(f)),
+                    )
                     .children(fmt.map(|f| div().flex_none().text_color(t.tx2).child(f)))
                     .when(self.meta.is_some(), |d| d.child(self.render_zoom(t, cx)))
                     .into_any_element()
@@ -350,8 +369,14 @@ impl SceneWindow {
         let z = self.view_zoom().map(|z| z.k);
         ui::segmented(t, 20.)
             .child(
-                ui::seg_item("zfit", format!("Fit {}", pct(self.fit_k())), z.is_none(), true, t)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_zoom(None, cx))),
+                ui::seg_item(
+                    "zfit",
+                    format!("Fit {}", pct(self.fit_k())),
+                    z.is_none(),
+                    true,
+                    t,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_zoom(None, cx))),
             )
             .child(
                 ui::seg_item("z100", pct(z.unwrap_or(1.0)), z.is_some(), false, t).on_click(
@@ -488,7 +513,10 @@ impl SceneWindow {
         if self.pan.take().is_some() {
             cx.notify();
         }
-        if let Some(TlDrag::Range { from, moved: false, .. }) = self.tl_drag.take() {
+        if let Some(TlDrag::Range {
+            from, moved: false, ..
+        }) = self.tl_drag.take()
+        {
             self.scrub_to(from, cx);
         }
         if self.chat_drag.take().is_some() {
@@ -565,6 +593,7 @@ impl Render for SceneWindow {
             self.peek = false;
         }
         self.sync_place();
+        self.sync_message();
         let t = theme(cx).clone();
         let now = self.current_t();
         self.ask_inspect(now);

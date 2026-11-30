@@ -5,7 +5,7 @@
 <title>scenemux</title>
 <style>
   :root { --stage: #0c0d0f; --ring: #3a3d45; --accent: #5b9dff; --err: #ff6a5c; --agent: #a98bff;
-    --fsh: 0 0 0 0 transparent; }
+    --ok: #3ccf7a; --tx: #e8e9ec; --tx2: #a4a8b1; --fsh: 0 0 0 0 transparent; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: var(--stage); }
   iframe, #anno { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; border: 0;
     transform-origin: 0 0; pointer-events: none; }
@@ -17,6 +17,20 @@
   #edge.annotate { box-shadow: 0 0 0 2px var(--accent), var(--fsh); }
   #edge.error { box-shadow: 0 0 0 2px var(--err), var(--fsh); }
   #edge.agent { box-shadow: 0 0 0 2px var(--agent), var(--fsh); }
+  /* A reload that landed. */
+  #edge.flash { animation: flash .7s; }
+  @keyframes flash { from { box-shadow: 0 0 0 3px var(--ok), var(--fsh); } }
+  /* Shown in place of the scene when there is none to show. */
+  #msg { position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    padding: 24px; text-align: center; font: 13px/1.5 -apple-system, system-ui; color: var(--tx2); }
+  #msg.on { display: flex; }
+  #msg div { max-width: 460px; }
+  #msg h3 { margin: 10px 0 4px; font-size: 15px; font-weight: 600; color: var(--tx); }
+  #msg p { margin: 0 0 12px; }
+  #msg code { display: block; text-align: left; white-space: pre-wrap; padding: 8px 10px; border-radius: 7px;
+    border: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
+    background: color-mix(in srgb, var(--err) 10%, transparent); color: var(--tx); font: 11px/1.55 ui-monospace, Menlo; }
+  #msg svg { color: var(--err); }
   .mark { position: absolute; box-sizing: border-box; border: 4px solid #ff2d6f; border-radius: 6px; }
   .mark.pt { width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; }
   .mark.live { border-style: dashed; }
@@ -26,6 +40,7 @@
 </head>
 <body>
 <div id="edge"></div>
+<div id="msg"></div>
 <div id="anno"></div>
 <script src="clock.js"></script>
 <script>
@@ -269,6 +284,24 @@ window.host = {
   },
   marks(m) { marks = { ...marks, ...m }; renderMarks(); },
   place(p) { placed = p; fit(); },
+  // A message in place of the scene ({title, body, code}), or null.
+  message(m) {
+    const el = $('msg');
+    el.classList.toggle('on', !!m);
+    el.replaceChildren();
+    if (!m) return;
+    const box = el.appendChild(document.createElement('div'));
+    box.innerHTML = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.1"/></svg>';
+    for (const [tag, text] of [['h3', m.title], ['p', m.body], ['code', m.code]]) {
+      if (text) box.appendChild(document.createElement(tag)).textContent = text;
+    }
+  },
+  flash() {
+    const e = $('edge');
+    e.classList.remove('flash');
+    void e.offsetWidth;
+    e.classList.add('flash');
+  },
   theme(vars) { for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v); },
   inspect(id, rect) {
     let lines = [], element = null;

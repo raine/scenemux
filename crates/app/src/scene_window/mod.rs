@@ -5,7 +5,7 @@
 //! view sends it commands, extrapolates the playhead between reports, runs
 //! live reload as generations ([`Reload`]), and collects annotations.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -16,8 +16,8 @@ use engine::scene::Served;
 use engine::server::{LoadId, SceneServer};
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Pixels,
-    Point, SharedString, Subscription, Task, Window, WindowBounds, WindowHandle, WindowKind,
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Pixels, Point,
+    SharedString, Subscription, Task, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, point, px, size,
 };
 use serde_json::{Value, json};
@@ -76,7 +76,6 @@ const MIN_PLAYER_W: f32 = 736.0;
 /// How long the page may take to answer an inspect before the note is made
 /// without its lines.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(2);
-
 
 #[derive(Clone, Debug)]
 pub struct Segment {
@@ -153,7 +152,11 @@ enum TlDrag {
     Scrub,
     /// Drawing a range on the ruler from `anchor`; a press that doesn't
     /// move is a click, which seeks.
-    Range { anchor: f64, from: Pixels, moved: bool },
+    Range {
+        anchor: f64,
+        from: Pixels,
+        moved: bool,
+    },
     /// Moving the range's start or end.
     End { start: bool },
 }
@@ -210,6 +213,8 @@ pub struct SceneWindow {
     inspect_asked: Cell<Option<(u64, i64)>>,
     /// The frame the agent last asked to see during its turn, and its region.
     agent_look: Option<(f64, Option<Region>)>,
+    /// The error details panel is open in the column.
+    err_open: bool,
     /// The stage's zoom; `None` fits the scene.
     zoom: Option<Zoom>,
     /// Z is held: the stage shows 100% around the pointer.
@@ -220,6 +225,8 @@ pub struct SceneWindow {
     stage_mouse: Option<gpui::Point<Pixels>>,
     /// The placement last sent to the page: `Some(None)` for fit.
     place_sent: Cell<Option<Option<Fit>>>,
+    /// The stage message last sent to the page, as JSON.
+    msg_sent: RefCell<String>,
     /// The monospace font family.
     mono: SharedString,
     /// The frame ring last sent to the page.
@@ -322,8 +329,8 @@ impl SceneWindow {
             }
         })
         .detach();
-        let data_dir = crate::state::data_dir()
-            .unwrap_or_else(|_| std::env::temp_dir().join("scenemux"));
+        let data_dir =
+            crate::state::data_dir().unwrap_or_else(|_| std::env::temp_dir().join("scenemux"));
         let host = Arc::new(Host {
             feed: feed.clone(),
             scene: served.scene.clone(),
@@ -383,11 +390,13 @@ impl SceneWindow {
             inspect_line: None,
             inspect_asked: Cell::new(None),
             agent_look: None,
+            err_open: false,
             zoom: None,
             peek: false,
             pan: None,
             stage_mouse: None,
             place_sent: Cell::new(None),
+            msg_sent: RefCell::new(String::new()),
             mono: crate::theme::mono(cx),
             ring_sent: Cell::new(""),
             loads: HashMap::new(),
@@ -491,8 +500,9 @@ impl SceneWindow {
             "hello" => {
                 self.page_up = true;
                 self.place_sent.set(None);
-                let init =
-                    json!({ "pad": PAD, "t": self.t, "speed": self.speed, "loop": self.range.map(|(a, b)| [a, b]) });
+                self.msg_sent.borrow_mut().clear();
+                self.ring_sent.set("");
+                let init = json!({ "pad": PAD, "t": self.t, "speed": self.speed, "loop": self.range.map(|(a, b)| [a, b]) });
                 self.command(&format!("init({init})"));
                 self.send_theme(cx);
                 self.start_load(cx);
@@ -543,7 +553,9 @@ impl SceneWindow {
     ) {
         if let Ready::Commit { .. } = self.reload.ready(generation) {
             self.meta = Some(parse_meta(v));
-            self.loaded_at = Some(Instant::now());
+            if self.loaded_at.replace(Instant::now()).is_some() {
+                self.eval("host.flash()");
+            }
             self.dismissed = None;
             window.set_window_title(&self.title());
             self.send_marks();
@@ -760,7 +772,9 @@ impl SceneWindow {
         self.highlight = region;
         self.send_marks();
         self.highlight_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(2500)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(2500))
+                .await;
             this.update(cx, |this, _| {
                 this.highlight = None;
                 this.send_marks();
@@ -772,8 +786,9 @@ impl SceneWindow {
     /// The banner's "Send to agent": the errors it shows, as a message.
     fn send_errors(&mut self, cx: &mut Context<Self>) {
         let report = self.feed.with(|s| {
-            s.take_report()
-                .unwrap_or_else(|| feed::report(&s.scene.errors, s.scene.generation, s.scene.failed))
+            s.take_report().unwrap_or_else(|| {
+                feed::report(&s.scene.errors, s.scene.generation, s.scene.failed)
+            })
         });
         let text = format!(
             "The scene in the app reports these errors. Fix them, or tell me why they can't be \
@@ -837,7 +852,8 @@ impl SceneWindow {
 
     /// The errors as the agent would get them, for the clipboard.
     fn error_report(&self) -> String {
-        self.feed.with(|s| feed::report(&s.scene.errors, s.scene.generation, s.scene.failed))
+        self.feed
+            .with(|s| feed::report(&s.scene.errors, s.scene.generation, s.scene.failed))
     }
 
     // ---------- Playback ----------
@@ -908,7 +924,9 @@ impl SceneWindow {
     }
 
     fn set_range(&mut self, r: Option<(f64, f64)>) {
-        let r = r.map(|(a, b)| (a.min(b), a.max(b))).filter(|(a, b)| b - a >= 0.5 / self.fps());
+        let r = r
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .filter(|(a, b)| b - a >= 0.5 / self.fps());
         self.range = r;
         self.command(&format!(
             "setLoop({})",
@@ -1141,7 +1159,11 @@ impl SceneWindow {
     fn ring(&self) -> &'static str {
         if matches!(self.mode, Mode::Drawing { .. }) {
             "annotate"
-        } else if self.reload.last_failure().is_some_and(|f| Some(f) != self.dismissed) {
+        } else if self
+            .reload
+            .last_failure()
+            .is_some_and(|f| Some(f) != self.dismissed)
+        {
             "error"
         } else if self.agent_look.is_some() {
             "agent"
@@ -1160,9 +1182,48 @@ impl SceneWindow {
             "--accent": css(t.accent),
             "--err": css(t.err),
             "--agent": css(t.agent),
+            "--ok": css(t.ok),
+            "--tx": css(t.tx),
+            "--tx2": css(t.tx2),
             "--fsh": if t.dark { "0 0 0 0 transparent" } else { "0 2px 12px rgba(0,0,0,.12)" },
         });
         self.eval(&format!("host.theme({vars})"));
+    }
+
+    /// What the stage says in place of a scene that never loaded.
+    fn stage_message(&self) -> Value {
+        if self.reload.shown().is_some() {
+            return Value::Null;
+        }
+        let Some(f) = self.reload.last_failure() else {
+            return Value::Null;
+        };
+        let name = self
+            .scene
+            .file_name()
+            .map_or_else(|| "The scene".into(), |n| n.to_string_lossy().into_owned());
+        let code = self.errors.of(f).next().map(|e| match e.location() {
+            Some(at) => format!("{}\n    at {at}", e.message),
+            None => e.message.clone(),
+        });
+        json!({
+            "title": format!("{name} could not load"),
+            "body": "There is no earlier version to show. The scene appears here on the next \
+                     successful reload.",
+            "code": code,
+        })
+    }
+
+    /// Sends the stage message when it changed.
+    fn sync_message(&self) {
+        if !self.page_up {
+            return;
+        }
+        let m = self.stage_message().to_string();
+        if *self.msg_sent.borrow() != m {
+            self.eval(&format!("host.message({m})"));
+            *self.msg_sent.borrow_mut() = m;
+        }
     }
 
     /// Sends the frame's ring when it changed.
@@ -1231,9 +1292,11 @@ impl SceneWindow {
             zoom: self.zoom,
             ..self.slot.get()
         };
-        let (mx, my) = self.stage_mouse.map_or((v.x + v.w / 2.0, v.y + v.h / 2.0), |p| {
-            (f64::from(p.x), f64::from(p.y))
-        });
+        let (mx, my) = self
+            .stage_mouse
+            .map_or((v.x + v.w / 2.0, v.y + v.h / 2.0), |p| {
+                (f64::from(p.x), f64::from(p.y))
+            });
         let s = v.to_scene(mx, my);
         Some(Zoom::anchored(1.0, s, (mx - v.x, my - v.y), v.w, v.h))
     }
@@ -1283,7 +1346,11 @@ impl SceneWindow {
         const STEPS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0];
         let cur = self.zoom.map_or(self.fit_k(), |z| z.k);
         let next = if dir > 0 {
-            STEPS.iter().find(|k| **k > cur + 1e-3).copied().or(self.zoom.map(|z| z.k))
+            STEPS
+                .iter()
+                .find(|k| **k > cur + 1e-3)
+                .copied()
+                .or(self.zoom.map(|z| z.k))
         } else {
             STEPS.iter().rev().find(|k| **k < cur - 1e-3).copied()
         };
@@ -1307,7 +1374,9 @@ impl SceneWindow {
     /// Asks the page for the inspect line of the frame on screen, once per
     /// frame and version.
     fn ask_inspect(&self, now: f64) {
-        let Some(generation) = self.reload.shown() else { return };
+        let Some(generation) = self.reload.shown() else {
+            return;
+        };
         let key = (generation, (now * self.fps()).round() as i64);
         if self.inspect_asked.get() != Some(key) {
             self.inspect_asked.set(Some(key));
@@ -1524,7 +1593,11 @@ impl SceneWindow {
 
     /// `scenemux open` for this open scene: applies its chat options.
     /// Returns what to tell the user.
-    pub fn open_chat(&mut self, open: crate::ipc::ChatOpen, cx: &mut Context<Self>) -> Option<String> {
+    pub fn open_chat(
+        &mut self,
+        open: crate::ipc::ChatOpen,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
         let data_dir = crate::state::data_dir().ok()?;
         let root = self.root.clone();
         let (replacement, note) = self.chat.update(cx, |c, cx| {
