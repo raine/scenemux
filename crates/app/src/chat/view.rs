@@ -19,7 +19,7 @@ use draftmux_agent::{self as contract, Content, Event};
 use futures::{FutureExt, StreamExt};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
+    AnyElement, AnyView, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
     FontWeight, HighlightStyle, ImageFormat, ListAlignment, ListState, ObjectFit, SharedString,
     StrikethroughStyle, StyledText, Task, UnderlineStyle, Window, actions, div, img, list, px,
 };
@@ -72,6 +72,12 @@ pub struct ChatPanel {
     images: HashMap<u64, Arc<gpui::Image>>,
     pacing: Option<Pacing>,
     _tasks: Vec<Task<()>>,
+    /// Drawn between the transcript and the composer: the scene window's
+    /// kept notes and error details.
+    slot: Option<AnyView>,
+    /// Notes to send as one message, with the text before them, once their
+    /// screenshots are done.
+    outbox: Option<(String, Vec<Annotation>)>,
 }
 
 struct Picker {
@@ -118,6 +124,8 @@ impl ChatPanel {
             images: HashMap::new(),
             pacing: std::env::var_os("SCENEMUX_PACING").map(|_| Pacing::default()),
             _tasks: vec![],
+            slot: None,
+            outbox: None,
         };
         if this.record.started() {
             this.start(cx);
@@ -300,10 +308,68 @@ impl ChatPanel {
 
     /// An attached annotation's screenshot finished or failed.
     pub fn set_chip_status(&mut self, id: &str, status: ShotStatus, cx: &mut Context<Self>) {
-        if let Some(c) = self.chips.iter_mut().find(|c| c.id == id) {
+        let waiting = self.outbox.iter_mut().flat_map(|(_, notes)| notes.iter_mut());
+        if let Some(c) = self.chips.iter_mut().chain(waiting).find(|c| c.id == id) {
             c.shot.status = status;
             cx.notify();
         }
+        self.flush_outbox(cx);
+    }
+
+    pub fn set_slot(&mut self, view: AnyView) {
+        self.slot = Some(view);
+    }
+
+    /// Whether the composer has text.
+    pub fn has_draft(&self, cx: &App) -> bool {
+        !self.composer.read(cx).text().trim().is_empty()
+    }
+
+    /// Sends `notes` as one message, after the composer's text when
+    /// `with_draft`, as soon as their screenshots are done. While the agent
+    /// works they're attached to the next message instead.
+    pub fn send_notes(
+        &mut self,
+        with_draft: bool,
+        notes: Vec<Annotation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.transcript.busy || self.outbox.is_some() {
+            for n in notes {
+                self.attach(n, window, cx);
+            }
+            return;
+        }
+        let text = if with_draft {
+            let text = self.composer.read(cx).text().trim().to_string();
+            self.composer.update(cx, |c, cx| c.reset(window, cx));
+            text
+        } else {
+            String::new()
+        };
+        self.outbox = Some((text, notes));
+        self.flush_outbox(cx);
+        cx.notify();
+    }
+
+    fn flush_outbox(&mut self, cx: &mut Context<Self>) {
+        let ready = self.outbox.as_ref().is_some_and(|(_, notes)| {
+            notes.iter().all(|n| n.shot.status != ShotStatus::Rendering)
+        });
+        if !ready || self.transcript.busy {
+            return;
+        }
+        let Some((text, notes)) = self.outbox.take() else { return };
+        let content = attach::message(&text, &notes, &self.scene);
+        self.record.sent.extend(notes.into_iter().map(|n| SentNote {
+            id: n.id,
+            t: n.t,
+            region: n.region,
+            text: n.text,
+        }));
+        cx.emit(PanelEvent::Changed);
+        self.prompt(content, cx);
     }
 
     pub fn focus_composer(&self, window: &mut Window, cx: &mut App) {
@@ -1057,6 +1123,10 @@ impl Render for ChatPanel {
                     ),
             )
             .children(busy.then(|| muted(if self.transcript.compacting { "Compacting…" } else { "Working…" }).text_xs().px_3()))
+            .children(self.outbox.is_some().then(|| {
+                muted("Sending once the screenshots are ready…").text_xs().px_3()
+            }))
+            .children(self.slot.clone())
             .children(self.render_chips(cx))
             .child(composer)
             .child(actions);

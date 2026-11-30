@@ -106,17 +106,18 @@ chat in `~/Library/Application Support/scenemux/`.
   camera layer.
 - **Annotations:** press A, then drag a region, click a point or press ↵ for
   the time only, and write the note in the card that opens beside the mark.
-  ↵ sends it to the chat, ⌘⇧C copies it, and ⌥↵ keeps it in the Notes
-  column, where "Copy all for the agent" copies every kept note. Kept notes
-  mark their frame while the player is paused. A note is Markdown with its time, frame, segment, region,
+  ↵ sends it to the chat, ⌘⇧C copies it, and ⌥↵ keeps it. Kept notes wait
+  above the chat's composer, where a click reopens a note's card, and Send all
+  sends them as one message after whatever the composer holds. They mark their
+  frame while the player is paused. A note is Markdown with its time, frame, segment, region,
   the element under it, the scene's `inspect` lines and a screenshot: the
   region at 2x, or the frame with the point circled, saved in
   `$TMPDIR/scenemux/annotations/`.
 
 ## Chat
 
-The Notes column has a chat with a Claude Code or pi agent working on the
-scene. Each scene keeps one chat across restarts.
+The column beside the player has a chat with a Claude Code or pi agent
+working on the scene. Each scene keeps one chat across restarts.
 
 - `scenemux open` run from inside a Claude Code or pi session gives a scene
   that has no chat yet a fork of that session, so the agent that wrote the
@@ -124,7 +125,8 @@ scene. Each scene keeps one chat across restarts.
   and `--new-chat` starts an empty one.
 - A new chat uses Claude Code. Set `SCENEMUX_AGENT=pi` for pi.
 - The model button picks the model and effort.
-- Annotations sent to the chat carry their screenshots. Errors from the scene
+- Annotations sent to the chat carry their screenshots; a message waits for
+  them to finish rendering. Errors from the scene
   have a "Send to agent" button.
 - The agent sees the frames it works on through a `frame` tool, which renders
   a frame or a region of it. The player stays put; the status line names the

@@ -275,7 +275,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("View").items([
-            MenuItem::action("Show / Hide Notes", ToggleNotes),
+            MenuItem::action("Show / Hide Chat", ToggleNotes),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),
         Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", ToggleHelp)]),

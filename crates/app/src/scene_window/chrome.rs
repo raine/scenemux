@@ -311,7 +311,7 @@ impl SceneWindow {
                     .into_any_element()
             }
             Status::Draft => bar(Some((t.accent_bg, t.accent_line)))
-                .child(label("pencil", "Writing a note", t.accent))
+                .child(label("pencil", &self.draft_title(), t.accent))
                 .child(dim(self.draft_label()))
                 .child(div().flex_1())
                 .child(
@@ -383,6 +383,17 @@ impl SceneWindow {
                     cx.listener(|this, _: &ClickEvent, _, cx| this.set_zoom(Some(1.0), cx)),
                 ),
             )
+    }
+
+    fn draft_title(&self) -> String {
+        match &self.mode {
+            Mode::Editing { note: Some(id), .. } => self
+                .notes
+                .iter()
+                .position(|n| &n.id == id)
+                .map_or("Editing a note".into(), |i| format!("Editing note {}", i + 1)),
+            _ => "Writing a note".into(),
+        }
     }
 
     fn draft_label(&self) -> String {
@@ -693,7 +704,7 @@ impl Render for SceneWindow {
                     .child(player)
                     .when(self.column, |d| {
                         d.child(self.render_splitter(&t, cx))
-                            .child(self.render_column(&t, cx))
+                            .child(self.render_column(&t))
                     }),
             )
     }

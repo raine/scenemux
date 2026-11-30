@@ -1,19 +1,30 @@
-//! The column beside the scene: the note being written, the kept notes and
-//! the chat.
+//! The column beside the scene: the chat, with the kept notes and the
+//! scene's error details between its transcript and composer.
 
-use gpui::{ClickEvent, ClipboardItem, ObjectFit, SharedString, div, img, px};
+use gpui::{
+    AnyElement, ClickEvent, ClipboardItem, ObjectFit, SharedString, WeakEntity, div, img, px,
+};
 
 use super::*;
-use crate::theme::{Theme, text};
+use crate::theme::{self, Theme, text};
 use crate::ui;
 
-fn muted(t: &Theme, s: impl Into<SharedString>) -> gpui::Div {
-    div().text_color(t.tx3).child(s.into())
+/// What the column puts in the chat's slot.
+pub(super) struct Tray {
+    pub owner: WeakEntity<SceneWindow>,
+}
+
+impl Render for Tray {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.owner
+            .update(cx, |sw, cx| sw.render_tray(window, cx))
+            .unwrap_or_else(|_| div().into_any_element())
+    }
 }
 
 impl SceneWindow {
-    pub(super) fn render_column(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut col = div()
+    pub(super) fn render_column(&self, t: &Theme) -> impl IntoElement {
+        div()
             .w(px(self.chat_w))
             .flex_none()
             .h_full()
@@ -23,205 +34,221 @@ impl SceneWindow {
             .border_l_1()
             .border_color(t.line)
             .text_size(text::body())
+            .child(div().flex_1().min_h_0().child(self.chat.clone()))
+    }
+
+    fn render_tray(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = &theme::current();
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .children(self.render_error_details(t, cx))
+            .children(self.render_kept(t, cx))
+            .into_any_element()
+    }
+
+    /// The kept notes: a header with Copy all and Send all, and a row per
+    /// note that opens its card.
+    fn render_kept(&self, t: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.notes.is_empty() {
+            return None;
+        }
+        let with_message = self.chat.read(cx).has_draft(cx);
+        let open = self.tray_open;
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(32.))
+            .pl(px(6.))
+            .pr(px(8.))
+            .text_size(text::meta())
             .child(
                 div()
+                    .id("traytoggle")
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .px_3()
-                    .h(px(40.))
-                    .border_b_1()
-                    .border_color(t.line)
-                    .child("Notes")
-                    .child(muted(
-                        t,
-                        if self.notes.is_empty() {
-                            String::new()
-                        } else {
-                            self.notes.len().to_string()
-                        },
-                    ))
-                    .child(div().flex_1())
-                    // Every flash comes from the column. In the bar it would
-                    // wrap the transport onto a second line and resize the
-                    // scene.
-                    .children(self.flash.clone().map(|f| {
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(text::meta())
-                            .text_color(t.accent)
-                            .child(f)
+                    .gap(px(6.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.tray_open = !this.tray_open;
+                        cx.notify();
                     }))
-                    .child(ui::btn_sm("closecol", t).child("✕").on_click(cx.listener(
-                        |this, _: &ClickEvent, w, cx| this.toggle_notes(&ToggleNotes, w, cx),
-                    ))),
+                    .child(ui::icon(if open { "chevD" } else { "chevR" }, 10., t.tx3))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.tx)
+                            .child("Kept notes"),
+                    )
+                    .child(badge(t, self.notes.len().to_string())),
+            )
+            .child(div().flex_1())
+            .child(
+                ui::ghost("traycopy", t)
+                    .h(px(22.))
+                    .text_size(text::meta())
+                    .child(ui::icon("copy", 12., t.tx2))
+                    .child("Copy all")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(notes::copy_all(
+                            &this.notes,
+                            &this.scene,
+                        )));
+                        this.show_flash(&format!("Copied {} notes", this.notes.len()), cx);
+                    })),
+            )
+            .child(
+                ui::btn_sm("traysend", t)
+                    .child(ui::icon("arrowUp", 12., t.tx2))
+                    .child(if with_message { "Send all with message" } else { "Send all" })
+                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                        this.send_kept(None, w, cx)
+                    })),
             );
-
-
         let mut list = div()
-            .id("notelist")
-            .flex_none()
-            .max_h(px(240.))
+            .id("traylist")
+            .max_h(px(176.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3();
-        if self.notes.is_empty() && !matches!(self.mode, Mode::Editing { .. }) {
-            list = list.child(muted(t, "Press A to annotate the frame: drag a region, click a point, or press ↵ for the time only."));
+            .px(px(6.))
+            .pb(px(6.));
+        if open {
+            for (i, n) in self.notes.iter().enumerate() {
+                list = list.child(self.render_kept_row(t, i, n, cx));
+            }
         }
-        for (i, n) in self.notes.iter().enumerate() {
-            let id = n.id.clone();
-            let hover_id = n.id.clone();
-            let (del_id, copy_id) = (n.id.clone(), n.id.clone());
-            let at = n.t;
-            let head = format!(
-                "{}. {}{}",
-                i + 1,
-                clock(n.t),
-                n.segment
-                    .as_deref()
-                    .map(|s| format!(" · {s}"))
-                    .unwrap_or_default()
-            );
-            let thumb = match &n.shot.status {
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(t.line)
+                .bg(t.win)
+                .child(head)
+                .when(open, |d| d.child(list)),
+        )
+    }
+
+    fn render_kept_row(&self, t: &Theme, i: usize, n: &Annotation, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = n.id.clone();
+        let (hover_id, edit_id, send_id, copy_id, del_id) =
+            (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let hovered = self.hover_note.as_ref() == Some(&n.id);
+        let kind = match n.region {
+            Some(Region::Rect { w, h, .. }) => format!("{}×{}", notes::js_number(w), notes::js_number(h)),
+            Some(Region::Point { .. }) => "point".into(),
+            None => "frame".into(),
+        };
+        let seg = n.segment.as_deref().map(|s| format!(" · {s}")).unwrap_or_default();
+        let thumb = div()
+            .flex_none()
+            .w(px(64.))
+            .h(px(36.))
+            .rounded(px(4.))
+            .overflow_hidden()
+            .bg(t.raise2)
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(match &n.shot.status {
                 ShotStatus::Done => Some(
                     img(n.shot.path.clone())
-                        .w_full()
-                        .max_h(px(160.))
-                        .object_fit(ObjectFit::Contain)
-                        .rounded_md()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
                         .into_any_element(),
                 ),
-                ShotStatus::Rendering => Some(
-                    muted(t, "Rendering the screenshot…")
-                        .text_size(text::meta())
-                        .into_any_element(),
-                ),
-                ShotStatus::Failed { error } => Some(
-                    div()
-                        .text_size(text::meta())
-                        .text_color(t.err)
-                        .child(format!("No screenshot: {error}"))
-                        .into_any_element(),
-                ),
-            };
-            let hovered = self.hover_note.as_ref() == Some(&n.id);
-            list = list.child(
+                ShotStatus::Rendering => None,
+                ShotStatus::Failed { .. } => Some(ui::icon("warn", 12., t.err).into_any_element()),
+            });
+        let act = |name: &'static str, icon: &str| {
+            ui::ib_sm(SharedString::from(format!("{name}-{id}")), icon, t)
+        };
+        div()
+            .id(SharedString::from(format!("kept-{id}")))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(4.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .when(hovered, |d| d.bg(t.raise))
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, h: &bool, _, cx| {
+                if *h || this.hover_note.as_ref() == Some(&hover_id) {
+                    this.hover_note = h.then(|| hover_id.clone());
+                    this.send_marks();
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| this.edit_note(&edit_id, w, cx)))
+            .child(badge(t, (i + 1).to_string()).w(px(16.)).px_0())
+            .child(thumb)
+            .child(
                 div()
-                    .id(SharedString::from(format!("note-{id}")))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_md()
-                    .bg(if hovered { t.raise2 } else { t.raise })
-                    .cursor_pointer()
-                    .on_hover(cx.listener(move |this, h: &bool, _, cx| {
-                        let next = h.then(|| hover_id.clone());
-                        if *h || this.hover_note.as_ref() == Some(&hover_id) {
-                            this.hover_note = next;
-                            this.send_marks();
-                            cx.notify();
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        window.focus(&this.focus, cx);
-                        if this.playing {
-                            this.toggle_play(&TogglePlay, window, cx);
-                        }
-                        this.ret = Some(this.current_t());
-                        this.leave_range_for(at);
-                        this.seek(at);
-                        cx.notify();
-                    }))
+                    .flex_1()
+                    .min_w_0()
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_1()
+                            .font_family(self.mono.clone())
+                            .text_size(px(11.))
+                            .text_color(t.tx3)
+                            .truncate()
                             .child(
                                 div()
-                                    .text_size(text::meta())
+                                    .flex_none()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(t.note_tx)
-                                    .child(head),
+                                    .child(transport::tc(n.t)),
                             )
-                            .child(div().flex_1())
-                            .child(
-                                ui::btn_sm(SharedString::from(format!("copy-{id}")), t)
-                                    .child("Copy")
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        if let Some((i, n)) = this
-                                            .notes
-                                            .iter()
-                                            .enumerate()
-                                            .find(|(_, n)| n.id == copy_id)
-                                        {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                notes::copy_one(n, Some(i), &this.scene),
-                                            ));
-                                            this.show_flash("Copied the note", cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                ui::btn_sm(SharedString::from(format!("del-{id}")), t)
-                                    .child("✕")
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.delete_note(&del_id, cx);
-                                    })),
-                            ),
+                            .child(format!("{seg} · {kind}")),
                     )
-                    .child(div().child(n.text.clone()))
-                    .child(
-                        div()
-                            .text_size(text::meta())
-                            .text_color(t.tx3)
-                            .child(notes::region_text(n.region.as_ref())),
-                    )
-                    .children(thumb),
-            );
-        }
-        col = col.child(list);
-        if !self.notes.is_empty() {
-            col = col.child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(t.line)
-                    .child(ui::btn_sm("nclear", t).child("Clear").on_click(cx.listener(
-                        |this, _: &ClickEvent, _, cx| {
-                            this.notes.clear();
-                            this.hover_note = None;
-                            this.send_marks();
-                            this.persist(cx);
-                            cx.notify();
-                        },
-                    )))
-                    .child(div().flex_1())
-                    .child(
-                        ui::primary("ncopy", t)
-                            .child("Copy all for the agent")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(notes::copy_all(
-                                    &this.notes,
-                                    &this.scene,
-                                )));
-                                this.show_flash(&format!("Copied {} notes", this.notes.len()), cx);
-                            })),
-                    ),
-            );
-        }
-        col.child(div().flex_1().min_h_0().child(self.chat.clone()))
-            .children(self.render_error_details(t, cx))
+                    .child(div().text_size(text::meta()).text_color(t.tx).truncate().child(n.text.clone())),
+            )
+            .when(hovered, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(px(1.))
+                        .rounded(px(6.))
+                        .bg(t.raise)
+                        .border_1()
+                        .border_color(t.line2)
+                        .child(act("ksend", "arrowUp").on_click(cx.listener(
+                            move |this, _: &ClickEvent, w, cx| {
+                                cx.stop_propagation();
+                                this.send_kept(Some(&send_id), w, cx);
+                            },
+                        )))
+                        .child(act("kcopy", "copy").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some((i, n)) =
+                                    this.notes.iter().enumerate().find(|(_, n)| n.id == copy_id)
+                                {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        notes::copy_one(n, Some(i), &this.scene),
+                                    ));
+                                    this.show_flash("Copied the note", cx);
+                                }
+                            },
+                        )))
+                        .child(act("kdel", "trash").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.delete_note(&del_id, cx);
+                            },
+                        ))),
+                )
+            })
     }
 
-    /// The full error report under the chat, while the status caption's
+    /// The full error report above the composer, while the status caption's
     /// Details is on.
     fn render_error_details(&self, t: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let b = self.banner().filter(|_| self.err_open)?;
@@ -299,4 +326,22 @@ impl SceneWindow {
                 ),
         )
     }
+}
+
+/// An amber count or number.
+fn badge(t: &Theme, label: String) -> gpui::Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .min_w(px(18.))
+        .h(px(16.))
+        .px(px(5.))
+        .rounded(px(9.))
+        .bg(t.note)
+        .text_color(t.note_ink)
+        .text_size(px(10.5))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(label)
 }

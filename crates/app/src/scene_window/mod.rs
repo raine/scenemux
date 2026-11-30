@@ -118,6 +118,7 @@ fn parse_meta(v: &Value) -> Meta {
     }
 }
 
+#[derive(Clone)]
 enum Mode {
     Watching,
     /// Annotating: waiting for a drag, a click or Enter.
@@ -126,7 +127,12 @@ enum Mode {
     },
     /// Writing the note for a region (or the time) at frame time `t`, in
     /// the card on the scene.
-    Editing { region: Option<Region>, t: f64 },
+    /// Writing a note in the card; `note` is the kept note being edited.
+    Editing {
+        region: Option<Region>,
+        t: f64,
+        note: Option<String>,
+    },
 }
 
 /// Where a finished note goes.
@@ -244,6 +250,8 @@ pub struct SceneWindow {
     /// What a pointer drag that started on the timeline is doing.
     tl_drag: Option<TlDrag>,
     column: bool,
+    /// The kept notes' list is shown under their header.
+    tray_open: bool,
     /// The chat column's width, and the drag that is resizing it: the
     /// pointer's x and the width when it started.
     chat_w: f32,
@@ -340,6 +348,9 @@ impl SceneWindow {
             .unwrap_or_else(|| ChatRecord::fresh(default_backend()));
         let (scene, root) = (served.scene.clone(), served.root.clone());
         let chat = cx.new(|cx| ChatPanel::new(scene, root, data_dir, host, record, cx));
+        let owner = cx.weak_entity();
+        let tray = cx.new(|_| column::Tray { owner });
+        chat.update(cx, |c, _| c.set_slot(tray.into()));
 
         let subscriptions = vec![
             cx.subscribe(&chat, |this, _, e: &PanelEvent, cx| match e {
@@ -406,6 +417,7 @@ impl SceneWindow {
             ret: None,
             tl_drag: None,
             column: state.column,
+            tray_open: true,
             chat_w: state.chat_width,
             chat_drag: None,
             help: None,
@@ -1091,6 +1103,7 @@ impl SceneWindow {
         self.mode = Mode::Editing {
             region,
             t: round3(self.current_t()),
+            note: None,
         };
         self.send_marks();
         self.send_card();
@@ -1100,10 +1113,58 @@ impl SceneWindow {
         cx.notify();
     }
 
+    /// Opens the card on a kept note, at its frame.
+    fn edit_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.notes.iter().find(|n| n.id == id) else {
+            return;
+        };
+        let (t, region) = (n.t, n.region);
+        if matches!(self.mode, Mode::Drawing { .. }) {
+            self.stop_annotating(window, cx);
+        }
+        self.go_to(t, cx);
+        self.mode = Mode::Editing {
+            region,
+            t,
+            note: Some(id.to_string()),
+        };
+        self.send_marks();
+        self.send_card();
+        if let Some(w) = &self.web {
+            w.focus();
+        }
+        cx.notify();
+    }
+
+    /// Sends kept notes to the chat: one, or all of them after what's in the
+    /// composer.
+    fn send_kept(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let (sent, kept): (Vec<_>, Vec<_>) = self
+            .notes
+            .drain(..)
+            .partition(|n| id.is_none_or(|id| n.id == id));
+        self.notes = kept;
+        if sent.is_empty() {
+            return;
+        }
+        self.hover_note = None;
+        self.chat
+            .update(cx, |c, cx| c.send_notes(id.is_none(), sent, window, cx));
+        self.send_marks();
+        self.persist(cx);
+        cx.notify();
+    }
+
     /// Shows the note card for the note being written, or hides it.
     fn send_card(&self) {
-        let card = match self.mode {
-            Mode::Editing { region, t } => {
+        let card = match &self.mode {
+            Mode::Editing { region, t, note } => {
+                let (region, t) = (*region, *t);
+                let text = note
+                    .as_ref()
+                    .and_then(|id| self.notes.iter().find(|n| &n.id == id))
+                    .map(|n| n.text.clone())
+                    .unwrap_or_default();
                 let (kind, title) = match region {
                     Some(Region::Rect { .. }) => ("annot", "Region"),
                     Some(Region::Point { .. }) => ("target", "Point"),
@@ -1117,6 +1178,7 @@ impl SceneWindow {
                     "frame": format!("f {}", (t * self.fps()).round() as i64),
                     "seg": self.segment_at(t).map(|s| s.name().to_string()).unwrap_or_default(),
                     "placeholder": "What should change here?",
+                    "text": text,
                 })
             }
             _ => Value::Null,
@@ -1183,6 +1245,9 @@ impl SceneWindow {
             .notes
             .iter()
             .enumerate()
+            .filter(|(_, n)| {
+                !matches!(&self.mode, Mode::Editing { note: Some(id), .. } if *id == n.id)
+            })
             .filter_map(|(i, n)| {
                 n.region.map(|r| {
                     json!({ "id": n.id, "t": n.t, "rect": r.to_json(), "label": (i + 1).to_string() })
@@ -1310,11 +1375,15 @@ impl SceneWindow {
     /// Makes the note in the editor: asks the page what's under its region,
     /// starts its screenshot, then copies or keeps it once the page answers.
     fn commit(&mut self, to: To, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Mode::Editing { region, t } = self.mode else {
+        let Mode::Editing { region, t, note } = self.mode.clone() else {
             return;
         };
         if text.is_empty() {
             self.show_flash("Write the note first", cx);
+            return;
+        }
+        if let Some(id) = note {
+            self.commit_edit(&id, to, text, window, cx);
             return;
         }
         let fps = self.fps();
@@ -1508,8 +1577,33 @@ impl SceneWindow {
                 self.persist(cx);
             }
             To::Chat => {
-                self.chat.update(cx, |c, cx| c.attach(note, window, cx));
+                self.chat
+                    .update(cx, |c, cx| c.send_notes(false, vec![note], window, cx));
             }
+        }
+        cx.notify();
+    }
+
+    /// The card on a kept note closed with `to`: it keeps the new text, is
+    /// copied with it, or leaves for the chat.
+    fn commit_edit(&mut self, id: &str, to: To, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_annotating(window, cx);
+        let Some(i) = self.notes.iter().position(|n| n.id == id) else {
+            return;
+        };
+        self.notes[i].text = text;
+        match to {
+            To::Keep => {
+                self.eval(&format!("host.pill({})", json!(format!("Updated note {}", i + 1))));
+                self.persist(cx);
+            }
+            To::Copy => {
+                let n = &self.notes[i];
+                cx.write_to_clipboard(ClipboardItem::new_string(notes::copy_one(n, Some(i), &self.scene)));
+                self.show_flash("Copied the note", cx);
+                self.persist(cx);
+            }
+            To::Chat => self.send_kept(Some(id), window, cx),
         }
         cx.notify();
     }
