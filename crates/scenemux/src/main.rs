@@ -324,7 +324,7 @@ fn run(cmd: Cmd, cancel: &CancelToken) -> Result<()> {
                 render: render_options(serve),
             };
             let out = engine::video::video(&backend()?, &scene, &opts, cancel, &|done, total| {
-                if done % 120 == 0 {
+                if done % 30 == 0 || done == total {
                     println!("{done}/{total}");
                 }
             })?;

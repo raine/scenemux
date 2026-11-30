@@ -182,3 +182,28 @@ pub fn seg_item(
 pub fn vsep(t: &Theme, h: f32) -> Div {
     div().flex_none().w(px(1.)).h(px(h)).bg(t.line)
 }
+
+/// A tooltip's text, as `.tooltip(ui::tip("Render (⌘E)"))` shows it.
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut gpui::Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+struct Tip(SharedString);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let t = crate::theme::current();
+        div()
+            .px(px(8.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .bg(t.tx)
+            .text_color(t.panel)
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .shadow_md()
+            .child(self.0.clone())
+    }
+}

@@ -17,7 +17,7 @@ use engine::server::{LoadId, SceneServer};
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Pixels, Point,
-    SharedString, Subscription, Task, Window, WindowBounds, WindowHandle, WindowKind,
+    SharedString, Subscription, Task, Window, WindowBounds, WindowHandle,
     WindowOptions, actions, point, px, size,
 };
 use serde_json::{Value, json};
@@ -36,7 +36,7 @@ use crate::state::{ProjectState, SPEEDS};
 use crate::store::Store;
 use crate::watch::Watch;
 use crate::webview::WebView;
-use crate::{capture, help};
+use crate::capture;
 
 actions!(
     scenemux,
@@ -64,8 +64,17 @@ actions!(
         Zoom100,
         SetIn,
         SetOut,
+        RenderScene,
+        StartRender,
     ]
 );
+
+/// The popover over the top of the column.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pop {
+    Keys,
+    Render,
+}
 
 /// The narrowest the player column gets: the transport at its most compact.
 const MIN_PLAYER_W: f32 = 736.0;
@@ -256,7 +265,9 @@ pub struct SceneWindow {
     /// pointer's x and the width when it started.
     chat_w: f32,
     chat_drag: Option<(Pixels, f32)>,
-    help: Option<WindowHandle<help::Help>>,
+    pop: Option<Pop>,
+    render: render::Settings,
+    job: Option<render::Job>,
     flash: Option<SharedString>,
     flash_task: Option<Task<()>>,
     /// The content size to restore, last seen outside full screen.
@@ -358,7 +369,6 @@ impl SceneWindow {
                 PanelEvent::Changed => this.persist(cx),
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
-                this.close_help(cx);
                 if !window.is_fullscreen() {
                     let s = window.viewport_size();
                     this.size = Some([f32::from(s.width), f32::from(s.height)]);
@@ -367,7 +377,9 @@ impl SceneWindow {
             }),
             cx.on_release(|this, cx| {
                 this.persist(cx);
-                this.close_help(cx);
+                if let Some(j) = this.job.take() {
+                    j.cancel();
+                }
             }),
         ];
         let initial = window.viewport_size();
@@ -420,7 +432,9 @@ impl SceneWindow {
             tray_open: true,
             chat_w: state.chat_width,
             chat_drag: None,
-            help: None,
+            pop: None,
+            render: render::Settings::default(),
+            job: None,
             flash: None,
             flash_task: None,
             size: state
@@ -1204,8 +1218,8 @@ impl SceneWindow {
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.help.is_some() {
-            self.close_help(cx);
+        if self.pop.is_some() {
+            self.pop = None;
         } else if !matches!(self.mode, Mode::Watching) {
             self.stop_annotating(window, cx);
         } else if self.dismissed != self.banner().map(|b| b.generation) {
@@ -1714,45 +1728,29 @@ impl SceneWindow {
         Store::set(cx, &self.scene, state);
     }
 
-    fn toggle_help(&mut self, _: &ToggleHelp, window: &mut Window, cx: &mut Context<Self>) {
-        if self.help.is_some() {
-            self.close_help(cx);
-            return;
-        }
-        // Above the bar at the right of the scene, where it may overlap the
-        // scene: a separate window, which draws over the webview.
-        let b = window.bounds();
-        let view = window.viewport_size();
-        let content = b.origin + point(px(0.), b.size.height - view.height);
-        let bar = self.bar.get();
-        let help_size = help::popup_size();
-        let origin = content
-            + point(
-                (bar.origin.x + bar.size.width - help_size.width - px(12.)).max(px(0.)),
-                (bar.origin.y - help_size.height - px(8.)).max(px(0.)),
-            );
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, help_size))),
-                titlebar: None,
-                focus: false,
-                show: true,
-                kind: WindowKind::PopUp,
-                is_movable: false,
-                ..Default::default()
-            },
-            |_, cx| cx.new(|_| help::Help),
-        );
-        self.help = opened.ok();
-        cx.notify();
+    fn toggle_help(&mut self, _: &ToggleHelp, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_pop(Pop::Keys, cx);
     }
 
-    fn close_help(&mut self, cx: &mut App) {
-        if let Some(h) = self.help.take() {
-            cx.defer(move |cx| {
-                h.update(cx, |_, window, _| window.remove_window()).ok();
-            });
+    fn render_scene(&mut self, _: &RenderScene, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_pop(Pop::Render, cx);
+    }
+
+    fn start_render_action(&mut self, _: &StartRender, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pop == Some(Pop::Render) {
+            self.start_render(cx);
         }
+    }
+
+    /// Opens a popover, showing the column it opens in, or closes it.
+    fn toggle_pop(&mut self, pop: Pop, cx: &mut Context<Self>) {
+        if self.pop == Some(pop) {
+            self.pop = None;
+        } else {
+            self.pop = Some(pop);
+            self.column = true;
+        }
+        cx.notify();
     }
 
     /// `scenemux open` for this open scene: applies its chat options.
@@ -1814,6 +1812,7 @@ impl Focusable for SceneWindow {
 
 mod chrome;
 mod column;
+mod render;
 mod timeline;
 mod transport;
 

@@ -254,6 +254,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", crate::chat::view::Send, Some("Composer")),
         KeyBinding::new("escape", crate::chat::view::Stop, Some("Composer")),
         KeyBinding::new("cmd-r", ReloadScene, Some("Player")),
+        KeyBinding::new("cmd-e", RenderScene, Some("Player")),
+        KeyBinding::new("cmd-enter", StartRender, Some("Player")),
         KeyBinding::new("cmd-w", CloseWindow, Some("Player")),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, Some("Player")),
         KeyBinding::new("cmd-o", Open, None),
@@ -272,6 +274,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Open Scene…", Open),
             MenuItem::separator(),
             MenuItem::action("Reload Scene", ReloadScene),
+            MenuItem::action("Render…", RenderScene),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("View").items([

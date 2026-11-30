@@ -811,7 +811,7 @@ impl ChatPanel {
             .child(muted(status).text_size(px(11.5)))
             .child(div().flex_1())
             .children(context.map(|c| muted(c).text_size(px(11.5)).flex_none()))
-            .child(ui::ib("newchat", "newchat", &t).on_click(cx.listener(
+            .child(ui::ib("newchat", "newchat", &t).tooltip(ui::tip("New chat")).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {
                     if this.record.started() {
                         this.confirm_new = !this.confirm_new;
@@ -1448,6 +1448,7 @@ impl Render for ChatPanel {
         let send = if busy {
             div()
                 .id("stop")
+                .tooltip(ui::tip("Stop  Esc"))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1462,6 +1463,7 @@ impl Render for ChatPanel {
             let ready = (has_text || !self.chips.is_empty()) && !rendering;
             div()
                 .id("send")
+                .tooltip(ui::tip("Send  ↵"))
                 .flex()
                 .items_center()
                 .justify_center()

@@ -132,22 +132,23 @@ impl SceneWindow {
             .gap(px(2.))
             .px(px(8.))
             .when(has_segments, |d| {
-                d.child(ui::ib("prevseg", "segPrevF", t).on_click(
+                d.child(ui::ib("prevseg", "segPrevF", t).tooltip(ui::tip("Previous segment  [")).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.jump_segment(-1, cx)),
                 ))
                 .child(gap())
             })
-            .child(ui::ib("secb", "secB", t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .child(ui::ib("secb", "secB", t).tooltip(ui::tip("Back a second  ⇧←")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 let f = this.fps();
                 this.step(-f, cx)
             })))
             .child(
-                ui::ib("back", "chevL", t)
+                ui::ib("back", "chevL", t).tooltip(ui::tip("Back a frame  ←"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(-1.0, cx))),
             )
             .child(
                 div()
                     .id("play")
+                    .tooltip(ui::tip("Play / pause  Space"))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -164,15 +165,15 @@ impl SceneWindow {
                     ),
             )
             .child(
-                ui::ib("fwd", "chevR", t)
+                ui::ib("fwd", "chevR", t).tooltip(ui::tip("Forward a frame  →"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(1.0, cx))),
             )
-            .child(ui::ib("secf", "secF", t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            .child(ui::ib("secf", "secF", t).tooltip(ui::tip("Forward a second  ⇧→")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 let f = this.fps();
                 this.step(f, cx)
             })))
             .when(has_segments, |d| {
-                d.child(gap()).child(ui::ib("nextseg", "segNextF", t).on_click(
+                d.child(gap()).child(ui::ib("nextseg", "segNextF", t).tooltip(ui::tip("Next segment  ]")).on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.jump_segment(1, cx)),
                 ))
             });

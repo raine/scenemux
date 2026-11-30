@@ -125,7 +125,15 @@ impl SceneWindow {
             .child(self.live_pill(t))
             .child(div().flex_1())
             .child(
+                ui::ib("keystog", "keyboard", t)
+                    .tooltip(ui::tip("Keyboard shortcuts  ?"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_pop(Pop::Keys, cx))),
+            )
+            .child(self.render_button(t, cx))
+            .child(
                 ui::ib("chattog", "sidebar", t)
+                    .tooltip(ui::tip("Show / hide the chat  ⌘\\"))
                     .w_auto()
                     .min_w(px(28.))
                     .px(px(6.))
@@ -675,6 +683,8 @@ impl Render for SceneWindow {
                 cx.notify();
             }))
             .on_action(cx.listener(Self::toggle_help))
+            .on_action(cx.listener(Self::render_scene))
+            .on_action(cx.listener(Self::start_render_action))
             .on_action(cx.listener(Self::annotate))
             .on_action(cx.listener(Self::toggle_notes))
             .on_action(cx.listener(Self::cancel))
@@ -704,7 +714,7 @@ impl Render for SceneWindow {
                     .child(player)
                     .when(self.column, |d| {
                         d.child(self.render_splitter(&t, cx))
-                            .child(self.render_column(&t))
+                            .child(self.render_column(&t, cx))
                     }),
             )
     }

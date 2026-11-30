@@ -3,6 +3,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, ObjectFit, SharedString, WeakEntity, div, img, px,
+    relative,
 };
 
 use super::*;
@@ -23,8 +24,9 @@ impl Render for Tray {
 }
 
 impl SceneWindow {
-    pub(super) fn render_column(&self, t: &Theme) -> impl IntoElement {
+    pub(super) fn render_column(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .relative()
             .w(px(self.chat_w))
             .flex_none()
             .h_full()
@@ -35,6 +37,78 @@ impl SceneWindow {
             .border_color(t.line)
             .text_size(text::body())
             .child(div().flex_1().min_h_0().child(self.chat.clone()))
+            .children(self.pop.map(|p| self.render_pop(p, t, cx)))
+    }
+
+    /// A popover over the top of the column, never over the scene.
+    fn render_pop(&self, pop: Pop, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, body) = match pop {
+            Pop::Keys => ("Keyboard shortcuts", self.render_pop_keys(t).into_any_element()),
+            Pop::Render => ("Render", self.render_pop_render(t, cx).into_any_element()),
+        };
+        div()
+            .id("pop")
+            .absolute()
+            .top(px(6.))
+            .left(px(10.))
+            .right(px(10.))
+            .max_h(relative(0.96))
+            .overflow_y_scroll()
+            .occlude()
+            .p(px(12.))
+            .rounded(px(10.))
+            .bg(t.raise)
+            .border_1()
+            .border_color(t.line2)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .mb(px(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(13.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(ui::ib_sm("popx", "x", t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.pop = None;
+                        cx.notify();
+                    }))),
+            )
+            .child(body)
+    }
+
+    fn render_pop_keys(&self, t: &Theme) -> impl IntoElement {
+        let mut grid = div().flex().flex_wrap();
+        for (i, (section, rows)) in crate::help::SECTIONS.iter().enumerate() {
+            grid = grid.child(
+                div()
+                    .w_full()
+                    .mt(px(if i == 0 { 0. } else { 10. }))
+                    .mb(px(3.))
+                    .text_size(px(11.))
+                    .text_color(t.tx3)
+                    .child(section.to_uppercase()),
+            );
+            for (what, keys) in rows.iter() {
+                grid = grid.child(
+                    div()
+                        .w(relative(0.5))
+                        .h(px(23.))
+                        .pr(px(9.))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .text_size(text::meta())
+                        .child(div().flex_1().min_w_0().truncate().text_color(t.tx2).child(*what))
+                        .children(keys.iter().map(|k| ui::keycap(*k, t))),
+                );
+            }
+        }
+        grid
     }
 
     fn render_tray(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -219,13 +293,13 @@ impl SceneWindow {
                         .bg(t.raise)
                         .border_1()
                         .border_color(t.line2)
-                        .child(act("ksend", "arrowUp").on_click(cx.listener(
+                        .child(act("ksend", "arrowUp").tooltip(ui::tip("Send to the chat")).on_click(cx.listener(
                             move |this, _: &ClickEvent, w, cx| {
                                 cx.stop_propagation();
                                 this.send_kept(Some(&send_id), w, cx);
                             },
                         )))
-                        .child(act("kcopy", "copy").on_click(cx.listener(
+                        .child(act("kcopy", "copy").tooltip(ui::tip("Copy")).on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 if let Some((i, n)) =
@@ -238,7 +312,7 @@ impl SceneWindow {
                                 }
                             },
                         )))
-                        .child(act("kdel", "trash").on_click(cx.listener(
+                        .child(act("kdel", "trash").tooltip(ui::tip("Delete")).on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.delete_note(&del_id, cx);

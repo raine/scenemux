@@ -113,6 +113,11 @@ chat in `~/Library/Application Support/scenemux/`.
   the element under it, the scene's `inspect` lines and a screenshot: the
   region at 2x, or the frame with the point circled, saved in
   `$TMPDIR/scenemux/annotations/`.
+- **Render:** ⌘E renders the scene the way the CLI does: an MP4 of the
+  whole scene, the current segment or the looped range, at the scene's rate
+  or 30 fps; a PNG of the current frame; or the single-file HTML build. It
+  writes to the scene's `out/` and shows its progress in the title bar.
+- **Shortcuts:** ? lists the keyboard shortcuts.
 
 ## Chat
 
