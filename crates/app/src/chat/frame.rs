@@ -163,8 +163,8 @@ pub fn describe(
         _ => format!("The whole frame, {}×{} px.", size.0, size.1),
     };
     format!(
-        "Frame {frame} at t={} s ({} fps){segment}, scene reload {}. {what} The user's player is \
-         now at this time.",
+        "Frame {frame} at t={} s ({} fps){segment}, scene reload {}. {what} The user's player \
+         stays where it was.",
         js_number((t * 1000.0).round() / 1000.0),
         js_number(info.fps),
         info.generation
