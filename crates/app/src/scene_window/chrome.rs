@@ -22,6 +22,8 @@ const LIGHTS_W: f32 = 78.0;
 enum Status {
     Annotate,
     Error(Banner),
+    /// The agent asked for this frame during its turn.
+    Agent(f64, Option<Region>),
     Draft,
     Normal,
 }
@@ -140,6 +142,10 @@ impl SceneWindow {
         match &self.mode {
             Mode::Drawing { .. } => Status::Annotate,
             _ if self.banner().is_some() => Status::Error(self.banner().unwrap()),
+            _ if self.agent_look.is_some() => {
+                let (at, region) = self.agent_look.unwrap();
+                Status::Agent(at, region)
+            }
             Mode::Editing { .. } => Status::Draft,
             Mode::Watching => Status::Normal,
         }
@@ -246,6 +252,45 @@ impl SceneWindow {
                             cx.notify();
                         },
                     )))
+                    .into_any_element()
+            }
+            Status::Agent(at, region) => {
+                let name = self.chat.read(cx).agent_name();
+                let here = (at - self.current_t()).abs() < 0.5 / self.fps();
+                let mut what = format!("{} · f {}", clock(at), (at * self.fps()).round() as i64);
+                if let Some(Region::Rect { w, h, .. }) = region {
+                    what.push_str(&format!(" · region {}×{}", w.round(), h.round()));
+                }
+                bar(Some((t.agent_bg, t.agent_line)))
+                    .child(label(
+                        "eye",
+                        &if here {
+                            format!("This is the frame {name} is looking at")
+                        } else {
+                            format!("{name} is looking at")
+                        },
+                        t.agent,
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(self.mono.clone())
+                            .text_color(t.tx2)
+                            .child(what),
+                    )
+                    .child(div().flex_1())
+                    .when(!here, |d| {
+                        d.child(
+                            ui::btn_sm("jump", t)
+                                .child(ui::icon("eye", 12., t.tx2))
+                                .child(format!("Jump to {}", clock(at)))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.ret = Some(this.current_t());
+                                    this.go_to(at, cx);
+                                })),
+                        )
+                    })
                     .into_any_element()
             }
             Status::Draft => bar(Some((t.accent_bg, t.accent_line)))
@@ -462,9 +507,14 @@ impl Render for SceneWindow {
         if crate::theme::sync(window, cx) {
             self.send_theme(cx);
         }
+        // The agent's look lasts as long as its turn.
+        if self.agent_look.is_some() && !self.chat.read(cx).busy() {
+            self.agent_look = None;
+        }
         self.sync_ring();
         let t = theme(cx).clone();
         let now = self.current_t();
+        self.ask_inspect(now);
         if self.playing {
             window.request_animation_frame();
         }

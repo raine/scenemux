@@ -58,7 +58,8 @@ export default function scenemux(pi: ExtensionAPI) {
 			"Render one frame of the scene open in the scenemux app and look at it, exactly as the " +
 			"video render draws it. Pass `t` in seconds; pass `region` ({x, y, w, h} in the " +
 			"1920×1080 frame's CSS pixels) to see that part at 2x, for small text and fine detail. " +
-			"The user's player seeks to the same time. Renders the files as they are on disk, after " +
+			"The user's player stays where it is and offers to jump to that time. Renders the files " +
+			"as they are on disk, after " +
 			"the app has loaded your latest edits; reports scene errors and load failures instead " +
 			"of a stale frame.",
 		promptSnippet: "frame: render a frame of the scene (t in seconds, optional region) and look at it",

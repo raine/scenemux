@@ -130,6 +130,11 @@ impl ChatPanel {
         self.transcript.busy
     }
 
+    /// The agent's name, for lines that talk about it.
+    pub fn agent_name(&self) -> &'static str {
+        self.record.backend.name()
+    }
+
     /// Starts the agent for the record, unless it runs.
     fn start(&mut self, cx: &mut Context<Self>) -> Option<Chat> {
         if let Some(agent) = &self.agent {

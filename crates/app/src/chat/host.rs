@@ -19,10 +19,11 @@ use crate::geometry::Region;
 /// How long a frame waits for the scene to finish loading.
 const LOAD_WAIT: Duration = Duration::from_secs(10);
 
-/// A frame the agent wants: the window seeks the player to it and answers
-/// with the scene as shown.
+/// A frame the agent wants: the window checks it against the scene, shows
+/// that the agent is looking at it, and answers.
 pub struct FrameQuery {
     pub t: f64,
+    pub region: Option<Region>,
     pub reply: oneshot::Sender<Result<Shown, String>>,
 }
 
@@ -37,8 +38,7 @@ pub struct Shown {
 }
 
 /// The window's side of the tool, as the window answers it: `t` checked
-/// against the scene and snapped to a frame. The window seeks to the
-/// returned time.
+/// against the scene and snapped to a frame.
 pub fn answer(t: f64, info: SceneInfo, segment_at: impl Fn(f64) -> Option<String>) -> Result<Shown, String> {
     let (t, frame) = frame::frame_time(t, &info)?;
     Ok(Shown {
@@ -118,7 +118,7 @@ impl Host {
         }
         let (tx, rx) = oneshot::channel();
         self.queries
-            .send_blocking(FrameQuery { t, reply: tx })
+            .send_blocking(FrameQuery { t, region, reply: tx })
             .map_err(|_| "the scene's window has closed".to_string())?;
         let shown = futures::executor::block_on(rx)
             .map_err(|_| "the scene's window has closed".to_string())??;

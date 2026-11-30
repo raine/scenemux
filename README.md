@@ -122,7 +122,8 @@ scene. Each scene keeps one chat across restarts.
 - Annotations sent to the chat carry their screenshots. Errors from the scene
   have a "Send to agent" button.
 - The agent sees the frames it works on through a `frame` tool, which renders
-  a frame or a region of it and moves the player there.
+  a frame or a region of it. The player stays put; the status line names the
+  frame and offers to jump to it.
 
 The app looks for `claude` and `pi` on PATH, then in the usual install places
 (`~/.local/bin`, `~/.claude/local`, `~/.bun/bin`, `~/.npm-global/bin`,

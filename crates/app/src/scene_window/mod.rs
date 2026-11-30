@@ -163,6 +163,9 @@ struct Banner {
     detail: String,
 }
 
+/// The inspect request id for the status caption's line.
+const STATUS_INSPECT: &str = "status";
+
 /// A note waiting for the page's inspect answer.
 struct Commit {
     note: Annotation,
@@ -198,6 +201,11 @@ pub struct SceneWindow {
     loaded_at: Option<Instant>,
     /// The scene's `inspect` lines at the paused time.
     inspect_line: Option<SharedString>,
+    /// The generation and frame the status caption's inspect line was last
+    /// asked for.
+    inspect_asked: Cell<Option<(u64, i64)>>,
+    /// The frame the agent last asked to see during its turn, and its region.
+    agent_look: Option<(f64, Option<Region>)>,
     /// The monospace font family.
     mono: SharedString,
     /// The frame ring last sent to the page.
@@ -294,7 +302,7 @@ impl SceneWindow {
         cx.spawn(async move |this, cx| {
             while let Ok(q) = query_rx.recv().await {
                 let shown = this
-                    .update(cx, |this, cx| this.show_frame(q.t, cx))
+                    .update(cx, |this, cx| this.show_frame(q.t, q.region, cx))
                     .unwrap_or_else(|_| Err("the scene's window has closed".into()));
                 let _ = q.reply.send(shown);
             }
@@ -359,6 +367,8 @@ impl SceneWindow {
             reload: Reload::default(),
             loaded_at: None,
             inspect_line: None,
+            inspect_asked: Cell::new(None),
+            agent_look: None,
             mono: crate::theme::mono(cx),
             ring_sent: Cell::new(""),
             loads: HashMap::new(),
@@ -684,9 +694,14 @@ impl SceneWindow {
         });
     }
 
-    /// The `frame` tool's request: pauses the player at the frame it will
-    /// render.
-    fn show_frame(&mut self, t: f64, cx: &mut Context<Self>) -> Result<Shown, String> {
+    /// The `frame` tool's request. The player stays where the user left it;
+    /// the status caption says which frame the agent is looking at.
+    fn show_frame(
+        &mut self,
+        t: f64,
+        region: Option<Region>,
+        cx: &mut Context<Self>,
+    ) -> Result<Shown, String> {
         let Some(meta) = &self.meta else {
             return Err("the scene hasn't loaded yet; try again".into());
         };
@@ -698,7 +713,8 @@ impl SceneWindow {
         let shown = chat_host::answer(t, info, |t| {
             self.segment_at(t).map(|s| s.name().to_string())
         })?;
-        self.go_to(shown.t, cx);
+        self.agent_look = Some((shown.t, region));
+        cx.notify();
         Ok(shown)
     }
 
@@ -1107,6 +1123,8 @@ impl SceneWindow {
             "annotate"
         } else if self.reload.last_failure().is_some_and(|f| Some(f) != self.dismissed) {
             "error"
+        } else if self.agent_look.is_some() {
+            "agent"
         } else {
             ""
         }
@@ -1183,9 +1201,32 @@ impl SceneWindow {
         cx.notify();
     }
 
+    /// Asks the page for the inspect line of the frame on screen, once per
+    /// frame and version.
+    fn ask_inspect(&self, now: f64) {
+        let Some(generation) = self.reload.shown() else { return };
+        let key = (generation, (now * self.fps()).round() as i64);
+        if self.inspect_asked.get() != Some(key) {
+            self.inspect_asked.set(Some(key));
+            self.eval(&format!("host.inspect({}, null)", json!(STATUS_INSPECT)));
+        }
+    }
+
     fn on_inspect(&mut self, v: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let id = v["id"].as_str().unwrap_or("");
         let generation = v["gen"].as_u64().unwrap_or(0);
+        if id == STATUS_INSPECT {
+            let lines: Vec<&str> = v["lines"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|l| l.as_str()).collect())
+                .unwrap_or_default();
+            let line = (!lines.is_empty()).then(|| SharedString::from(lines.join(" · ")));
+            if line != self.inspect_line {
+                self.inspect_line = line;
+                cx.notify();
+            }
+            return;
+        }
         if let Some(c) = self.committing.iter_mut().find(|c| c.note.id == id) {
             // Lines about a newer version of the scene don't describe the note.
             if generation == c.note.generation {
