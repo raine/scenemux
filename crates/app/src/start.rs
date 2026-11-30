@@ -26,7 +26,7 @@ pub struct Start {
 
 pub fn open(cx: &mut App) -> anyhow::Result<WindowHandle<Start>> {
     let recent = crate::store::Store::recent(cx, RECENT);
-    let h = 300. + 52. * recent.len().max(1) as f32;
+    let h = 324. + 52. * recent.len().max(1) as f32;
     let handle = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(560.), px(h)), cx)),
@@ -69,17 +69,16 @@ fn tilde(path: &Path) -> String {
     }
 }
 
-/// The scene's folder, with its file name when that isn't `scene.html`.
+/// The scene's folder after its parent's name, with the file name when
+/// that isn't `scene.html`: `tideline / launch-video`.
 fn title(path: &Path) -> String {
-    let dir = path
-        .parent()
-        .and_then(|d| d.file_name())
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    match path.file_stem().map(|s| s.to_string_lossy()) {
-        Some(s) if s != "scene" => format!("{dir} / {s}"),
-        _ => dir,
+    let name = |p: Option<&Path>| p.and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string());
+    let dir = path.parent();
+    let mut parts: Vec<String> = [name(dir.and_then(Path::parent)), name(dir)].into_iter().flatten().collect();
+    if let Some(s) = path.file_stem().map(|s| s.to_string_lossy()).filter(|s| s != "scene") {
+        parts.push(s.to_string());
     }
+    parts.join(" / ")
 }
 
 /// How long ago `then` was, in words.
@@ -269,13 +268,22 @@ impl Render for Start {
             .child(
                 div()
                     .id("titlebar")
-                    .h(px(38.))
+                    .flex()
                     .flex_none()
+                    .items_center()
+                    .h(px(38.))
+                    .pl(px(78.))
+                    .bg(t.panel)
+                    .border_b_1()
+                    .border_color(t.line)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Scenemux")
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.start_window_move()),
             )
             .child(
                 div()
                     .flex_1()
+                    .pt(px(24.))
                     .px(px(40.))
                     .pb(px(28.))
                     .child(drop)
@@ -301,8 +309,8 @@ mod tests {
 
     #[test]
     fn names_and_times() {
-        assert_eq!(title(Path::new("/w/launch/scene.html")), "launch");
-        assert_eq!(title(Path::new("/w/launch/teaser.html")), "launch / teaser");
+        assert_eq!(title(Path::new("/w/launch/scene.html")), "w / launch");
+        assert_eq!(title(Path::new("/w/launch/teaser.html")), "w / launch / teaser");
         assert_eq!(ago(100, 110), "now");
         assert_eq!(ago(0, 3 * 3600), "3 h ago");
         assert_eq!(ago(0, 86400 + 5), "yesterday");

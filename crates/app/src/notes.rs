@@ -125,6 +125,18 @@ pub fn region_text(r: Option<&Region>) -> String {
     }
 }
 
+/// A region as the UI shows it: `region 700×156 at 520, 510`.
+pub fn region_label(r: Option<&Region>) -> String {
+    let n = |x: f64| js_number(x.round());
+    match r {
+        None => "whole frame".into(),
+        Some(Region::Point { x, y }) => format!("point {}, {}", n(*x), n(*y)),
+        Some(Region::Rect { x, y, w, h }) => {
+            format!("region {}×{} at {}, {}", n(*w), n(*h), n(*x), n(*y))
+        }
+    }
+}
+
 /// One note's Markdown section. `index` numbers it (from 0) when it's part
 /// of the kept list.
 pub fn note_text(n: &Annotation, index: Option<usize>) -> String {
@@ -233,6 +245,14 @@ mod tests {
         assert_eq!(js_number(3.0), "3");
         assert_eq!(js_number(round3(1.23456)), "1.235");
         assert_eq!(shot_name("abc", 3.2), "abc-t3.20.png");
+    }
+
+    #[test]
+    fn region_labels() {
+        let r = Region::Rect { x: 520.0, y: 510.4, w: 700.0, h: 156.0 };
+        assert_eq!(region_label(Some(&r)), "region 700×156 at 520, 510");
+        assert_eq!(region_label(Some(&Region::Point { x: 5.0, y: 6.0 })), "point 5, 6");
+        assert_eq!(region_label(None), "whole frame");
     }
 
     #[test]

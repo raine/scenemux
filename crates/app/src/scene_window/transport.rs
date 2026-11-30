@@ -12,15 +12,29 @@ pub const TRANSPORT_H: f32 = 44.0;
 
 pub use crate::notes::tc;
 
+/// About how wide a run of 12 px UI text is.
+fn text_w(s: &str) -> f32 {
+    s.chars().count() as f32 * 6.6
+}
+
 /// How much the transport leaves out to fit: Annotate loses its label,
-/// then speed becomes one cycling button, then the segment name goes.
-fn compaction(width: f32) -> u8 {
-    match width {
-        w if w >= 1120.0 => 0,
-        w if w >= 1000.0 => 1,
-        w if w >= 870.0 => 2,
-        _ => 3,
-    }
+/// then speed becomes one cycling button, then the segment name goes. Each
+/// side gets half of what the centred controls leave, and gives something
+/// up only when its controls don't fit in that half.
+fn compaction(width: f32, centre: f32, loop_w: f32, left_w: f32) -> u8 {
+    const SPEED: f32 = 150.0;
+    const ANNOTATE: (f32, f32) = (118.0, 54.0);
+    // The gaps and the separator between the right side's controls.
+    const GAPS: f32 = 25.0;
+    let side = (width - 32.0 - centre) / 2.0;
+    let level = if loop_w + SPEED + ANNOTATE.0 + GAPS <= side {
+        0
+    } else if loop_w + SPEED + ANNOTATE.1 + GAPS <= side {
+        1
+    } else {
+        2
+    };
+    if left_w > side { 3 } else { level }
 }
 
 impl SceneWindow {
@@ -46,7 +60,6 @@ impl SceneWindow {
     }
 
     fn render_transport(&self, now: f64, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let level = compaction(f32::from(self.bar.get().size.width));
         let fps = self.fps();
         let dur = self.meta.as_ref().map_or(0.0, |m| m.duration);
         let has_segments = self.meta.as_ref().is_some_and(|m| !m.segments.is_empty());
@@ -58,6 +71,20 @@ impl SceneWindow {
                 .unwrap_or(0);
             format!("{:02} · {}", n + 1, s.name())
         });
+        let level = {
+            // Seven 28 px buttons and the play button with their gaps, or
+            // five without the segment jumps.
+            let centre = if has_segments { 236.0 } else { 164.0 };
+            let label = self.loop_label();
+            let loop_w = 36.0 + text_w(&label) + if self.range.is_some() { 18.0 } else { 0.0 };
+            let left_w = 10.2 * tc(now).len() as f32
+                + text_w(&format!("/ {}", tc(dur)))
+                + text_w(&format!("f {}", (now * fps).round() as i64))
+                + 9.0
+                + seg.as_deref().map_or(0.0, |s| text_w(s) + 17.0)
+                + 16.0;
+            compaction(f32::from(self.bar.get().size.width), centre, loop_w, left_w)
+        };
 
         let left = div()
             .flex_1()
@@ -202,16 +229,21 @@ impl SceneWindow {
             .child(right)
     }
 
-    fn render_loop_button(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let on = self.range.is_some();
-        let label = match (self.looped_segment(), self.range) {
+    /// What the loop button says: the looped segment or range, or "Loop".
+    fn loop_label(&self) -> String {
+        match (self.looped_segment(), self.range) {
             (Some(s), _) => s.name().to_string(),
             (None, Some((a, b))) => format!("{}–{}", tc(a), tc(b)),
             (None, None) if self.meta.as_ref().is_some_and(|m| m.segments.is_empty()) => {
                 "Whole scene".into()
             }
             (None, None) => "Loop".into(),
-        };
+        }
+    }
+
+    fn render_loop_button(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.range.is_some();
+        let label = self.loop_label();
         let (accent, accent_bg) = (t.accent, t.accent_bg);
         let b = if on {
             ui::ghost_in("loop", accent, accent_bg, accent).bg(accent_bg)
@@ -285,5 +317,20 @@ impl SceneWindow {
                 ui::keycap("A", t)
             })
             .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.annotate(&Annotate, w, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compaction;
+
+    #[test]
+    fn gives_up_only_what_does_not_fit() {
+        // Loop 64 px wide, a 250 px left side, segment jumps in the centre.
+        assert_eq!(compaction(1200.0, 236.0, 64.0, 250.0), 0);
+        assert_eq!(compaction(965.0, 236.0, 64.0, 250.0), 1);
+        // A range label is wider than "Loop".
+        assert_eq!(compaction(965.0, 236.0, 150.0, 250.0), 2);
+        assert_eq!(compaction(780.0, 236.0, 64.0, 300.0), 3);
     }
 }

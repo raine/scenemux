@@ -207,3 +207,14 @@ impl gpui::Render for Tip {
             .child(self.0.clone())
     }
 }
+
+/// The shadow under popovers and other floating surfaces.
+pub fn float_shadow(t: &Theme) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color: t.shadow,
+        offset: gpui::point(px(0.), px(8.)),
+        blur_radius: px(24.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
+}

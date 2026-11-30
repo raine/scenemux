@@ -92,8 +92,8 @@ scene on it, choose one, reopen a recent one, or start a new one from the
 chat in `~/Library/Application Support/scenemux/`.
 
 - Space plays, ←/→ step a frame (⇧: a second), [ and ] jump between segments,
-  L loops the current one (or double-click it on the timeline), and ? lists
-  the keys.
+  L loops the current one (or double-click it on the timeline), and , and .
+  slow playback down or speed it up.
 - Drag on the ruler to loop any range, and drag its ends to adjust it. I and
   O set the range's start and end at the playhead; Esc clears it.
 - ⌘= and ⌘− zoom the stage, ⌘0 fits it, and drag or scroll pans a zoomed
@@ -107,7 +107,7 @@ chat in `~/Library/Application Support/scenemux/`.
   that only suit live playback, such as `will-change: transform` on its
   camera layer.
 - **Annotations:** press A, then drag a region, click a point or press ↵ for
-  the time only, and write the note in the card that opens beside the mark.
+  the time only (T notes the current frame from anywhere), and write the note in the card that opens beside the mark.
   ↵ sends it to the chat, ⌘⇧C copies it, and ⌥↵ keeps it. Kept notes wait
   above the chat's composer, where a click reopens a note's card, and Send all
   sends them as one message after whatever the composer holds. They mark their
@@ -119,7 +119,9 @@ chat in `~/Library/Application Support/scenemux/`.
   whole scene, the current segment or the looped range, at the scene's rate
   or 30 fps; a PNG of the current frame; or the single-file HTML build. It
   writes to the scene's `out/` and shows its progress in the title bar.
-- **Shortcuts:** ? lists the keyboard shortcuts.
+  Rendering waits while the scene's latest version fails to load.
+- **Shortcuts:** ? lists the keyboard shortcuts. ⌘L focuses the chat, ⌘.
+  stops the agent and ⇧⌘N starts a new chat.
 
 ## Chat
 

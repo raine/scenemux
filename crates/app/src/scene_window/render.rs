@@ -44,6 +44,7 @@ pub(super) struct Job {
     pub done: usize,
     pub total: usize,
     pub state: JobState,
+    started: std::time::Instant,
     _task: Task<()>,
 }
 
@@ -56,6 +57,27 @@ pub(super) enum JobState {
 impl Job {
     pub fn running(&self) -> bool {
         matches!(self.state, JobState::Running)
+    }
+
+    /// "frame 722 / 1680 · 0:17 elapsed · about 0:23 left", once frames
+    /// are counted.
+    fn progress_text(&self) -> String {
+        if self.total == 0 || self.done == 0 {
+            return "Rendering…".into();
+        }
+        let mmss = |s: f64| {
+            let s = s.max(0.0).round() as u64;
+            format!("{}:{:02}", s / 60, s % 60)
+        };
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let left = elapsed * (self.total.saturating_sub(self.done)) as f64 / self.done as f64;
+        format!(
+            "frame {} / {} · {} elapsed · about {} left",
+            self.done,
+            self.total,
+            mmss(elapsed),
+            mmss(left + 0.99)
+        )
     }
 
     /// The share done, while running.
@@ -153,7 +175,7 @@ impl SceneWindow {
     }
 
     pub(super) fn start_render(&mut self, cx: &mut Context<Self>) {
-        if self.job.as_ref().is_some_and(Job::running) || self.meta.is_none() {
+        if self.job.as_ref().is_some_and(Job::running) || self.meta.is_none() || self.render_blocked() {
             return;
         }
         let exe = match std::env::current_exe() {
@@ -246,13 +268,21 @@ impl SceneWindow {
             done: 0,
             total,
             state: JobState::Running,
+            started: std::time::Instant::now(),
             _task: task,
         });
         cx.notify();
     }
 
+    /// Whether a render would use a scene file that failed to load: renders
+    /// wait until the scene loads again.
+    pub(super) fn render_blocked(&self) -> bool {
+        self.reload.last_failure().is_some() && !self.job.as_ref().is_some_and(Job::running)
+    }
+
     /// The title bar's Render button, with the job's progress while it runs.
     pub(super) fn render_button(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let blocked = self.render_blocked();
         let label = match self.job.as_ref().map(|j| (&j.state, j.fraction())) {
             Some((JobState::Running, f)) if self.job.as_ref().is_some_and(|j| j.total > 0) => {
                 format!("Rendering {}%", (f * 100.0).round())
@@ -267,15 +297,28 @@ impl SceneWindow {
             Some(JobState::Failed(_)) => ui::icon("warn", 13., t.err),
             _ => ui::icon("export", 13., t.tx2),
         };
-        ui::btn("renderbtn", t)
-            .tooltip(ui::tip("Render  ⌘E"))
+        let button = ui::btn("renderbtn", t)
             .px(px(9.))
             .gap(px(6.))
             .text_size(text::control())
             .child(icon)
-            .child(label)
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_pop(Pop::Render, cx)))
+            .child(label);
+        let button = if blocked {
+            button.opacity(0.5).cursor_default()
+        } else {
+            button
+                .tooltip(ui::tip("Render  ⌘E"))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_pop(Pop::Render, cx)))
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(blocked, |d| {
+                d.child(div().text_size(text::meta()).text_color(t.tx3).child("Fix the reload error first"))
+            })
+            .child(button)
     }
 
     pub(super) fn cancel_render(&mut self, cx: &mut Context<Self>) {
@@ -326,13 +369,7 @@ impl SceneWindow {
                 .child(ui::icon("check", 12., if on { t.accent } else { gpui::transparent_black() }))
                 .child(name)
                 .child(div().flex_1())
-                .child(
-                    div()
-                        .font_family(self.mono.clone())
-                        .text_size(px(11.))
-                        .text_color(t.tx3)
-                        .child(meta),
-                )
+                .child(div().text_size(text::meta()).text_color(t.tx3).child(meta))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.render.span = span;
                     cx.notify();
@@ -350,6 +387,15 @@ impl SceneWindow {
             Kind::Video => {
                 body = body
                     .child(label("Range"))
+                    .children(self.range.map(|(a, b)| {
+                        choice(
+                            "rs-range",
+                            "Selected range".into(),
+                            format!("{}–{} · {} f", notes::tc(a), notes::tc(b), frames(a, b)),
+                            s.span == Span::Range,
+                            Span::Range,
+                        )
+                    }))
                     .child(choice(
                         "rs-whole",
                         "Whole scene".into(),
@@ -360,19 +406,10 @@ impl SceneWindow {
                     .children(seg.map(|g| {
                         choice(
                             "rs-seg",
-                            format!("Segment · {}", g.name()),
-                            format!("{} · {} f", notes::tc(g.end - g.start), frames(g.start, g.end)),
+                            "Current segment".into(),
+                            format!("{} · {} f", g.name(), frames(g.start, g.end)),
                             s.span == Span::Segment,
                             Span::Segment,
-                        )
-                    }))
-                    .children(self.range.map(|(a, b)| {
-                        choice(
-                            "rs-range",
-                            "Range".into(),
-                            format!("{}–{} · {} f", notes::tc(a), notes::tc(b), frames(a, b)),
-                            s.span == Span::Range,
-                            Span::Range,
                         )
                     }))
                     .child(label("Frame rate"))
@@ -389,9 +426,21 @@ impl SceneWindow {
             Kind::Still => {
                 body = body.child(label("Frame")).child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .h(px(28.))
                         .px(px(8.))
                         .text_size(px(12.5))
-                        .child(format!("{} · f {}", notes::tc(now), (now * fps).round() as i64)),
+                        .child(ui::icon("check", 12., t.accent))
+                        .child(format!("Frame {}", notes::tc(now)))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_size(text::meta())
+                                .text_color(t.tx3)
+                                .child(format!("f{} · the playhead", (now * fps).round() as i64)),
+                        ),
                 );
             }
             Kind::Html => {
@@ -401,7 +450,7 @@ impl SceneWindow {
                         .px(px(2.))
                         .text_size(text::meta())
                         .text_color(t.tx2)
-                        .child("The scene inlined in one HTML file with a watch-only player."),
+                        .child("One self-contained page with the whole scene. No range or frame rate to choose."),
                 );
             }
         }
@@ -435,6 +484,8 @@ impl SceneWindow {
                 .text_color(t.tx2)
                 .child(out),
         );
+        let locked = self.job.as_ref().is_some_and(Job::running);
+        let body = div().child(body.when(locked, |d| d.opacity(0.45)));
         let foot = match &self.job {
             None => div().child(
                 ui::primary("rgo", t)
@@ -464,16 +515,7 @@ impl SceneWindow {
                             .items_center()
                             .gap(px(8.))
                             .text_size(text::meta())
-                            .child(
-                                div()
-                                    .font_family(self.mono.clone())
-                                    .text_color(t.tx2)
-                                    .child(if j.total > 0 {
-                                        format!("frame {} / {}", j.done, j.total)
-                                    } else {
-                                        "Rendering…".into()
-                                    }),
-                            )
+                            .child(div().text_color(t.tx2).child(j.progress_text()))
                             .child(div().flex_1())
                             .child(ui::ghost("rcancel", t).h(px(22.)).text_size(text::meta()).child("Cancel").on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_render(cx)),
@@ -492,14 +534,12 @@ impl SceneWindow {
                         .child(div().min_w_0().truncate().text_color(t.tx).child(name))
                         .child(div().flex_1())
                         .child(ui::btn_sm("rreveal", t).child("Reveal in Finder").on_click(cx.listener(
-                            move |_, _: &ClickEvent, _, _| {
+                            move |this, _: &ClickEvent, _, cx| {
                                 let _ = Command::new("open").arg("-R").arg(&p).spawn();
+                                this.job = None;
+                                cx.notify();
                             },
                         )))
-                        .child(ui::ib_sm("rdone", "x", t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.job = None;
-                            cx.notify();
-                        })))
                 }
                 JobState::Failed(e) => div()
                     .flex()

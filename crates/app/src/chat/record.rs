@@ -30,6 +30,14 @@ impl Backend {
             Backend::Pi => "pi",
         }
     }
+
+    /// The name to address the agent by, as in "Message Claude…".
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Backend::Claude => "Claude",
+            Backend::Pi => "pi",
+        }
+    }
 }
 
 /// One scene's chat.
@@ -72,6 +80,32 @@ pub struct SentNote {
     /// The note's text.
     #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u64>,
+    /// The segment's label at `t`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment: Option<String>,
+    /// The element under the region's centre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element: Option<String>,
+    /// Lines from the scene's `inspect(rect)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inspect: Vec<String>,
+}
+
+impl SentNote {
+    pub fn of(n: crate::notes::Annotation) -> Self {
+        SentNote {
+            id: n.id,
+            t: n.t,
+            region: n.region,
+            text: n.text,
+            frame: Some(n.frame),
+            segment: n.segment,
+            element: n.element,
+            inspect: n.inspect,
+        }
+    }
 }
 
 impl ChatRecord {
@@ -384,6 +418,10 @@ mod tests {
                 h: 4.0,
             }),
             text: "bigger".into(),
+            frame: Some(90),
+            segment: Some("Intro".into()),
+            element: None,
+            inspect: vec!["Camera: wide".into()],
         });
         let json = serde_json::to_string(&chat).unwrap();
         assert_eq!(serde_json::from_str::<ChatRecord>(&json).unwrap(), chat);

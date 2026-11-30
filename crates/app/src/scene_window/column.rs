@@ -60,23 +60,18 @@ impl SceneWindow {
             .bg(t.raise)
             .border_1()
             .border_color(t.line2)
-            .shadow_lg()
+            .shadow(ui::float_shadow(t))
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                this.pop = None;
+                this.pop_dismissed = Some((pop, std::time::Instant::now()));
+                cx.notify();
+            }))
             .child(
                 div()
-                    .flex()
-                    .items_center()
                     .mb(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(13.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(ui::ib_sm("popx", "x", t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.pop = None;
-                        cx.notify();
-                    }))),
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
             )
             .child(body)
     }
@@ -188,7 +183,7 @@ impl SceneWindow {
             .flex()
             .flex_col()
             .px(px(6.))
-            .pb(px(6.));
+            .pb(px(10.));
         if open {
             for (i, n) in self.notes.iter().enumerate() {
                 list = list.child(self.render_kept_row(t, i, n, cx));
@@ -213,9 +208,9 @@ impl SceneWindow {
             (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         let hovered = self.hover_note.as_ref() == Some(&n.id);
         let kind = match n.region {
-            Some(Region::Rect { w, h, .. }) => format!("{}×{}", notes::js_number(w), notes::js_number(h)),
-            Some(Region::Point { .. }) => "point".into(),
-            None => "frame".into(),
+            Some(Region::Rect { .. }) => "region",
+            Some(Region::Point { .. }) => "point",
+            None => "frame",
         };
         let seg = n.segment.as_deref().map(|s| format!(" · {s}")).unwrap_or_default();
         let thumb = div()
@@ -268,8 +263,7 @@ impl SceneWindow {
                     .child(
                         div()
                             .flex()
-                            .font_family(self.mono.clone())
-                            .text_size(px(11.))
+                            .text_size(px(11.5))
                             .text_color(t.tx3)
                             .truncate()
                             .child(

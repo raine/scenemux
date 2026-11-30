@@ -66,6 +66,11 @@ actions!(
         SetOut,
         RenderScene,
         StartRender,
+        Slower,
+        Faster,
+        FocusChat,
+        StopAgent,
+        NewChat,
     ]
 );
 
@@ -215,6 +220,8 @@ pub struct SceneWindow {
     reload: Reload,
     /// When the shown version finished loading.
     loaded_at: Option<Instant>,
+    /// The wall-clock time of that load, `14:02:11`.
+    loaded_clock: Option<String>,
     /// The scene's `inspect` lines at the paused time.
     inspect_line: Option<SharedString>,
     /// The generation and frame the status caption's inspect line was last
@@ -266,6 +273,9 @@ pub struct SceneWindow {
     chat_w: f32,
     chat_drag: Option<(Pixels, f32)>,
     pop: Option<Pop>,
+    /// The popover a click outside it just closed, and when: the click may
+    /// be on the button that toggles it, which then leaves it closed.
+    pop_dismissed: Option<(Pop, Instant)>,
     render: render::Settings,
     job: Option<render::Job>,
     flash: Option<SharedString>,
@@ -403,6 +413,7 @@ impl SceneWindow {
             page_up: false,
             reload: Reload::default(),
             loaded_at: None,
+            loaded_clock: None,
             inspect_line: None,
             inspect_asked: Cell::new(None),
             agent_look: None,
@@ -433,6 +444,7 @@ impl SceneWindow {
             chat_w: state.chat_width,
             chat_drag: None,
             pop: None,
+            pop_dismissed: None,
             render: render::Settings::default(),
             job: None,
             flash: None,
@@ -590,6 +602,7 @@ impl SceneWindow {
     ) {
         if let Ready::Commit { .. } = self.reload.ready(generation) {
             self.meta = Some(parse_meta(v));
+            self.loaded_clock = Some(clock_now());
             if self.loaded_at.replace(Instant::now()).is_some() {
                 self.eval("host.flash()");
             }
@@ -856,14 +869,15 @@ impl SceneWindow {
             let detail = describe(self.errors.of(f).collect())
                 .unwrap_or_else(|| "the scene didn't load".into());
             let (headline, sub) = if self.reload.shown().is_some() {
-                ("Reload failed", "showing the last version that loaded")
+                let at = self.loaded_clock.as_deref().map(|c| format!(" · {c}")).unwrap_or_default();
+                ("Reload failed", format!("showing last good version{at}"))
             } else {
-                ("Load failed", "no earlier version to show")
+                ("Load failed", "no earlier version to show".into())
             };
             return Some(Banner {
                 generation: f,
                 headline: headline.into(),
-                sub: Some(sub.into()),
+                sub: Some(sub),
                 detail,
             });
         }
@@ -1108,7 +1122,7 @@ impl SceneWindow {
     }
 
     fn time_only(&mut self, _: &TimeOnly, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.mode, Mode::Drawing { .. }) {
+        if !matches!(self.mode, Mode::Editing { .. }) && self.meta.is_some() {
             self.open_editor(None, window, cx);
         }
     }
@@ -1189,7 +1203,7 @@ impl SceneWindow {
                     "kind": kind,
                     "title": title,
                     "t": transport::tc(t),
-                    "frame": format!("f {}", (t * self.fps()).round() as i64),
+                    "frame": format!("f{}", (t * self.fps()).round() as i64),
                     "seg": self.segment_at(t).map(|s| s.name().to_string()).unwrap_or_default(),
                     "placeholder": "What should change here?",
                     "text": text,
@@ -1728,12 +1742,26 @@ impl SceneWindow {
         Store::set(cx, &self.scene, state);
     }
 
+    fn step_speed(&mut self, by: isize, cx: &mut Context<Self>) {
+        let i = SPEEDS.iter().position(|s| *s == self.speed).unwrap_or(2) as isize;
+        let next = (i + by).clamp(0, SPEEDS.len() as isize - 1) as usize;
+        self.set_speed(SPEEDS[next], cx);
+    }
+
+    fn focus_chat(&mut self, _: &FocusChat, window: &mut Window, cx: &mut Context<Self>) {
+        self.column = true;
+        self.chat.update(cx, |c, cx| c.focus_composer(window, cx));
+        cx.notify();
+    }
+
     fn toggle_help(&mut self, _: &ToggleHelp, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_pop(Pop::Keys, cx);
     }
 
     fn render_scene(&mut self, _: &RenderScene, _: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_pop(Pop::Render, cx);
+        if !self.render_blocked() || self.pop == Some(Pop::Render) {
+            self.toggle_pop(Pop::Render, cx);
+        }
     }
 
     fn start_render_action(&mut self, _: &StartRender, _: &mut Window, cx: &mut Context<Self>) {
@@ -1744,7 +1772,11 @@ impl SceneWindow {
 
     /// Opens a popover, showing the column it opens in, or closes it.
     fn toggle_pop(&mut self, pop: Pop, cx: &mut Context<Self>) {
-        if self.pop == Some(pop) {
+        let just_closed = self
+            .pop_dismissed
+            .take()
+            .is_some_and(|(p, at)| p == pop && at.elapsed() < Duration::from_millis(500));
+        if self.pop == Some(pop) || just_closed {
             self.pop = None;
         } else {
             self.pop = Some(pop);
@@ -1844,4 +1876,12 @@ pub fn open(served: Served, cx: &mut App) -> anyhow::Result<WindowHandle<SceneWi
         window.activate_window();
     })?;
     Ok(handle)
+}
+
+/// The local wall-clock time, `14:02:11`.
+fn clock_now() -> String {
+    use objc2_foundation::{NSDate, NSDateFormatter, NSString};
+    let f = NSDateFormatter::new();
+    f.setDateFormat(Some(&NSString::from_str("HH:mm:ss")));
+    f.stringFromDate(&NSDate::now()).to_string()
 }

@@ -375,12 +375,7 @@ impl ChatPanel {
         }
         let Some((text, notes)) = self.outbox.take() else { return };
         let content = attach::message(&text, &notes, &self.scene);
-        self.record.sent.extend(notes.into_iter().map(|n| SentNote {
-            id: n.id,
-            t: n.t,
-            region: n.region,
-            text: n.text,
-        }));
+        self.record.sent.extend(notes.into_iter().map(SentNote::of));
         cx.emit(PanelEvent::Changed);
         self.prompt(content, cx);
     }
@@ -402,12 +397,7 @@ impl ChatPanel {
             return;
         }
         let content = attach::message(&text, &self.chips, &self.scene);
-        self.record.sent.extend(self.chips.drain(..).map(|n| SentNote {
-            id: n.id,
-            t: n.t,
-            region: n.region,
-            text: n.text,
-        }));
+        self.record.sent.extend(self.chips.drain(..).map(SentNote::of));
         self.composer.update(cx, |c, cx| c.reset(window, cx));
         cx.emit(PanelEvent::Changed);
         self.prompt(content, cx);
@@ -452,6 +442,11 @@ impl ChatPanel {
     }
 
     fn stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
+        self.stop_agent(cx);
+    }
+
+    /// Interrupts the agent's turn.
+    pub fn stop_agent(&mut self, cx: &mut Context<Self>) {
         if let Some(agent) = &self.agent {
             let abort = agent.abort();
             cx.background_spawn(async move {
@@ -811,17 +806,22 @@ impl ChatPanel {
             .child(muted(status).text_size(px(11.5)))
             .child(div().flex_1())
             .children(context.map(|c| muted(c).text_size(px(11.5)).flex_none()))
-            .child(ui::ib("newchat", "newchat", &t).tooltip(ui::tip("New chat")).on_click(cx.listener(
-                |this, _: &ClickEvent, _, cx| {
-                    if this.record.started() {
-                        this.confirm_new = !this.confirm_new;
-                        cx.notify();
-                    } else {
-                        let b = this.record.backend;
-                        this.new_chat(b, cx);
-                    }
-                },
-            )))
+            .child(
+                ui::ib("newchat", "newchat", &t)
+                    .tooltip(ui::tip("New chat  ⇧⌘N"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.ask_new_chat(cx))),
+            )
+    }
+
+    /// Starts a new chat, asking first once this one has started.
+    pub fn ask_new_chat(&mut self, cx: &mut Context<Self>) {
+        if self.record.started() {
+            self.confirm_new = !self.confirm_new;
+            cx.notify();
+        } else {
+            let b = self.record.backend;
+            self.new_chat(b, cx);
+        }
     }
 
     fn render_confirm_new(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -958,17 +958,17 @@ impl ChatPanel {
             .state
             .as_ref()
             .and_then(|s| s.running.clone().or(s.model.as_ref().map(|m| m.id.clone())))
-            .or_else(|| self.record.model.clone())
-            .unwrap_or_else(|| "default model".into());
+            .or_else(|| self.record.model.clone());
         let effort = self
             .state
             .as_ref()
             .and_then(|s| s.thinking.clone())
             .or_else(|| self.record.effort.clone());
-        match effort {
-            Some(e) => format!("{model} · {e}"),
-            None => model,
-        }
+        [Some(self.record.backend.name().to_string()), model, effort]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -989,13 +989,11 @@ impl ChatPanel {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .max_w(relative(0.94))
+                    .max_w(relative(0.88))
                     .px(px(10.))
                     .py(px(8.))
                     .rounded(px(10.))
-                    .bg(t.raise)
-                    .border_1()
-                    .border_color(t.line)
+                    .bg(t.bubble)
                     .text_color(t.tx);
                 for (i, chip) in chips.into_iter().enumerate() {
                     let shot = paired.then(|| thumbs[i].clone());
@@ -1009,7 +1007,7 @@ impl ChatPanel {
                 if !text.is_empty() {
                     bubble = bubble.child(div().child(text));
                 }
-                div().flex().justify_end().mt(px(6.)).child(bubble).into_any_element()
+                div().flex().justify_end().mt(px(16.)).mb(px(2.)).child(bubble).into_any_element()
             }
             Item::Assistant { doc } => div()
                 .flex()
@@ -1220,17 +1218,31 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = theme_now();
-        let text = self
-            .record
-            .sent
-            .iter()
-            .find(|n| n.id == chip.id)
+        let sent = self.record.sent.iter().find(|n| n.id == chip.id);
+        let text = sent
             .map(|n| n.text.trim().to_string())
             .filter(|s| !s.is_empty() && !message.contains(s.as_str()));
-        let kind = match chip.region {
-            Some(Region::Rect { w, h, .. }) => format!("region {}×{}", notes::js_number(w), notes::js_number(h)),
-            Some(Region::Point { .. }) => "point".into(),
-            None => "whole frame".into(),
+        let kind_icon = match chip.region {
+            Some(Region::Rect { .. }) => "annot",
+            Some(Region::Point { .. }) => "target",
+            None => "clock",
+        };
+        let kind = notes::region_label(chip.region.as_ref());
+        let row = |icon: &str, s: String, mono: bool| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(text::meta())
+                .text_color(t.tx3)
+                .child(ui::icon(icon, 12., t.tx3).flex_none())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(mono, |d| d.font_family(self.mono.clone()))
+                        .child(s),
+                )
         };
         let (at, region) = (chip.t, chip.region);
         div()
@@ -1240,22 +1252,19 @@ impl ChatPanel {
             .gap(px(6.))
             .min_w(px(220.))
             .cursor_pointer()
-            .when(i > 0, |d| d.pt(px(10.)).border_t_1().border_color(t.line))
+            .when(i > 0, |d| d.mt(px(4.)).pt(px(10.)).border_t_1().border_color(t.line))
             .children(shot.map(|s| {
-                img(s)
-                    .max_w_full()
-                    .max_h(px(160.))
-                    .object_fit(ObjectFit::Contain)
-                    .rounded(px(5.))
+                div().rounded(px(5.)).border_1().border_color(t.line).overflow_hidden().child(
+                    img(s).max_w_full().max_h(px(160.)).object_fit(ObjectFit::Contain),
+                )
             }))
+            .children(text.map(|s| div().line_height(relative(1.5)).child(s)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .font_family(self.mono.clone())
-                    .text_size(px(11.))
-                    .text_color(t.tx3)
+                    .text_size(text::meta())
                     .child(
                         div()
                             .px(px(5.))
@@ -1266,9 +1275,20 @@ impl ChatPanel {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(notes::tc(at)),
                     )
-                    .child(kind),
+                    .children(sent.and_then(|n| n.segment.clone()).map(|s| {
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::control())
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(s)
+                    }))
+                    .child(div().flex_1())
+                    .children(sent.and_then(|n| n.frame).map(|f| div().text_color(t.tx3).child(format!("f{f}")))),
             )
-            .children(text.map(|s| div().child(s)))
+            .child(row(kind_icon, kind, false))
+            .children(sent.and_then(|n| n.element.clone()).map(|e| row("target", e, true)))
+            .children(sent.into_iter().flat_map(|n| n.inspect.clone()).map(|l| row("eye", l, true)))
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                 cx.emit(PanelEvent::Seek { t: at, region });
             }))
@@ -1379,7 +1399,7 @@ impl Render for ChatPanel {
         let busy = self.transcript.busy;
         let rendering = self.chips.iter().any(|c| c.shot.status == ShotStatus::Rendering);
         let empty = self.transcript.items.is_empty();
-        let placeholder = format!("Message {}…", self.record.backend.name());
+        let placeholder = format!("Message {}…", self.record.backend.short_name());
         self.composer.update(cx, |c, _| c.set_placeholder(&placeholder));
         let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
         let has_text = self.has_draft(cx);
@@ -1452,10 +1472,8 @@ impl Render for ChatPanel {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(24.))
-                .min_w(px(26.))
-                .px(px(6.))
-                .rounded(px(7.))
+                .size(px(24.))
+                .rounded(px(6.))
                 .bg(t.tx)
                 .child(ui::icon("stop", 13., t.panel))
                 .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.stop(&Stop, w, cx)))
@@ -1467,13 +1485,10 @@ impl Render for ChatPanel {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(24.))
-                .min_w(px(26.))
-                .px(px(6.))
-                .rounded(px(7.))
-                .bg(t.accent_fill)
-                .when(!ready, |d| d.opacity(0.45))
-                .child(ui::icon("arrowUp", 13., gpui::white()))
+                .size(px(24.))
+                .rounded(px(6.))
+                .bg(if ready { t.accent_fill } else { t.raise2 })
+                .child(ui::icon("arrowUp", 13., if ready { gpui::white() } else { t.tx3 }))
                 .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.send(&Send, w, cx)))
         };
         let composer = div()
@@ -1481,18 +1496,33 @@ impl Render for ChatPanel {
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(Self::stop))
             .flex_none()
-            .p(px(10.))
-            .border_t_1()
-            .border_color(t.line)
+            .flex()
+            .flex_col()
+            // The transport and timeline's height, so the composer's bottom
+            // lines up with the timeline's.
+            .min_h(px(111.))
+            .px(px(14.))
+            .pb(px(12.))
             .bg(t.panel)
             .child(
                 div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
                     .rounded(px(10.))
                     .border_1()
                     .border_color(if focused { t.accent } else { t.line2 })
                     .bg(t.raise)
                     .overflow_hidden()
-                    .child(div().pt(px(9.)).px(px(11.)).pb(px(4.)).child(self.composer.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(36.))
+                            .pt(px(9.))
+                            .px(px(11.))
+                            .pb(px(4.))
+                            .child(self.composer.clone()),
+                    )
                     .child(
                         div()
                             .flex()

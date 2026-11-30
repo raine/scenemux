@@ -65,12 +65,12 @@ impl SceneWindow {
             return pill(t.note, "Reloading…".into(), t.tx2, Some(t.raise2));
         }
         if self.reload.last_failure().is_some() {
-            let label = if self.reload.shown().is_some() {
-                "Reload failed"
-            } else {
-                "Load failed"
+            let label = match (self.reload.shown(), &self.loaded_clock) {
+                (Some(_), Some(c)) => format!("Reload failed · showing {c}"),
+                (Some(_), None) => "Reload failed".into(),
+                (None, _) => "Load failed".into(),
             };
-            return pill(t.err, label.into(), t.err, Some(t.err_bg));
+            return pill(t.err, label, t.err, Some(t.err_bg));
         }
         let label = match self.loaded_at {
             Some(at) => format!("Live · reloaded {}", ago(at.elapsed())),
@@ -124,12 +124,6 @@ impl SceneWindow {
             )
             .child(self.live_pill(t))
             .child(div().flex_1())
-            .child(
-                ui::ib("keystog", "keyboard", t)
-                    .tooltip(ui::tip("Keyboard shortcuts  ?"))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_pop(Pop::Keys, cx))),
-            )
             .child(self.render_button(t, cx))
             .child(
                 ui::ib("chattog", "sidebar", t)
@@ -410,7 +404,7 @@ impl SceneWindow {
             _ => round3(self.t),
         };
         let kind = match &self.mode {
-            Mode::Editing { region, .. } => notes::region_text(region.as_ref()),
+            Mode::Editing { region, .. } => notes::region_label(region.as_ref()),
             _ => String::new(),
         };
         format!("{} · {kind}", super::transport::tc(at))
@@ -684,6 +678,17 @@ impl Render for SceneWindow {
             }))
             .on_action(cx.listener(Self::toggle_help))
             .on_action(cx.listener(Self::render_scene))
+            .on_action(cx.listener(|this, _: &Slower, _, cx| this.step_speed(-1, cx)))
+            .on_action(cx.listener(|this, _: &Faster, _, cx| this.step_speed(1, cx)))
+            .on_action(cx.listener(Self::focus_chat))
+            .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
+                this.chat.update(cx, |c, cx| c.stop_agent(cx));
+            }))
+            .on_action(cx.listener(|this, _: &NewChat, _, cx| {
+                this.column = true;
+                this.chat.update(cx, |c, cx| c.ask_new_chat(cx));
+                cx.notify();
+            }))
             .on_action(cx.listener(Self::start_render_action))
             .on_action(cx.listener(Self::annotate))
             .on_action(cx.listener(Self::toggle_notes))

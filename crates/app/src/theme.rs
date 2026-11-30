@@ -16,6 +16,8 @@ pub struct Theme {
     pub raise: Hsla,
     /// Hover on raised surfaces, idle send button.
     pub raise2: Hsla,
+    /// The user's messages in the chat.
+    pub bubble: Hsla,
     pub line: Hsla,
     pub line2: Hsla,
     pub tx: Hsla,
@@ -71,6 +73,7 @@ impl Theme {
             stage: c(0x0c0d0f),
             raise: c(0x25272c),
             raise2: c(0x2e3137),
+            bubble: c(0x25272c),
             line: c(0x2a2c32),
             line2: c(0x3a3d45),
             tx: c(0xe8e9ec),
@@ -110,6 +113,7 @@ impl Theme {
             stage: c(0xe1e2e6),
             raise: c(0xffffff),
             raise2: c(0xececea),
+            bubble: c(0xefefed),
             line: c(0xdcdde2),
             line2: c(0xc6c8cf),
             tx: c(0x1b1c1f),
