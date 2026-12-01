@@ -28,7 +28,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Open a scene in the app, or bring its window forward
+    /// Open a scene in the app, or show it if it's open
     Open {
         /// The scene (scene.html in the current directory)
         scene: Option<PathBuf>,

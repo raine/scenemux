@@ -1,4 +1,4 @@
-//! The app's copy of the per-scene state, written back in the background a
+//! The app's copy of its saved state, written back in the background a
 //! moment after it changes.
 
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{App, AppContext, Global, Task};
 
-use crate::state::{self, ProjectState, Projects};
+use crate::state::{self, AppState, ProjectState, Projects};
 
 /// Changes within this long are written together.
 const SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -49,6 +49,16 @@ impl Store {
             return;
         }
         Self::mark_dirty(cx);
+    }
+
+    pub fn app(cx: &App) -> AppState {
+        cx.global::<Store>().projects.app()
+    }
+
+    pub fn set_app(cx: &mut App, app: AppState) {
+        if cx.global_mut::<Store>().projects.set_app(app) {
+            Self::mark_dirty(cx);
+        }
     }
 
     /// Saves the state a moment from now.

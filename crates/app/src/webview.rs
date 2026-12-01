@@ -217,6 +217,11 @@ impl WebView {
             .collect();
     }
 
+    /// Hides or shows the page, keeping it loaded.
+    pub fn set_hidden(&self, hidden: bool) {
+        self.container.setHidden(hidden);
+    }
+
     /// Gives the page the keyboard.
     pub fn focus(&self) {
         if let Some(w) = self.view.window() {

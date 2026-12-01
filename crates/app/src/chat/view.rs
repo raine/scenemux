@@ -1,4 +1,4 @@
-//! The chat panel in the scene window's column: the conversation with the
+//! The chat panel in the scene's column: the conversation with the
 //! scene's agent, the composer with its annotation chips, and the agent's
 //! model and effort.
 //!
@@ -45,7 +45,7 @@ actions!(scenemux_chat, [Send, Stop]);
 /// The shortest time between two batches of events.
 const FRAME: Duration = Duration::from_millis(16);
 
-/// What the panel asks of its window.
+/// What the panel asks of the scene it's in.
 pub enum PanelEvent {
     /// Move the player to an annotation's time and show its region.
     Seek { t: f64, region: Option<Region> },
@@ -79,7 +79,7 @@ pub struct ChatPanel {
     images: HashMap<u64, Arc<gpui::Image>>,
     pacing: Option<Pacing>,
     _tasks: Vec<Task<()>>,
-    /// Drawn between the transcript and the composer: the scene window's
+    /// Drawn between the transcript and the composer: the scene's
     /// kept notes and error details.
     slot: Option<AnyView>,
     /// Notes to send as one message, with the text before them, once their
@@ -774,7 +774,7 @@ fn wave(time: f32) -> f32 {
     rise * rise * (3. - 2. * rise)
 }
 
-fn pulse(id: &'static str, size: f32, color: gpui::Hsla) -> AnyElement {
+pub(crate) fn pulse(id: &'static str, size: f32, color: gpui::Hsla) -> AnyElement {
     div()
         .flex_none()
         .size(px(size))

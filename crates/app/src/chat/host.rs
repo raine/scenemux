@@ -1,4 +1,4 @@
-//! What a scene window serves its agent, on the agent's threads: the
+//! What a scene serves its agent, on the agent's threads: the
 //! scene's errors ([`Feed`]) and the `frame` tool. Both backends call in
 //! here, Claude Code through its hooks and in-process MCP server, pi
 //! through the extension's socket.
@@ -119,9 +119,9 @@ impl Host {
         let (tx, rx) = oneshot::channel();
         self.queries
             .send_blocking(FrameQuery { t, region, reply: tx })
-            .map_err(|_| "the scene's window has closed".to_string())?;
+            .map_err(|_| "the scene has closed".to_string())?;
         let shown = futures::executor::block_on(rx)
-            .map_err(|_| "the scene's window has closed".to_string())??;
+            .map_err(|_| "the scene has closed".to_string())??;
         let out = self.shots.join(format!("frame-{}.png", super::record::new_uuid()));
         let req = capture::Request {
             scene: self.scene.clone(),

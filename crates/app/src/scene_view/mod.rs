@@ -1,5 +1,5 @@
-//! One scene's window: the scene in a webview, the timeline and controls
-//! below it, and the notes column beside.
+//! One scene, as the main window shows it: the scene in a webview, the
+//! timeline and controls below it, and the chat column beside.
 //!
 //! The host page in the webview plays the scene and reports its time; this
 //! view sends it commands, extrapolates the playhead between reports, runs
@@ -17,8 +17,7 @@ use engine::server::{LoadId, SceneServer};
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, Pixels, Point,
-    SharedString, Subscription, Task, Window, WindowBounds, WindowHandle,
-    WindowOptions, actions, point, px, size,
+    SharedString, Subscription, Task, Window, actions, px,
 };
 use serde_json::{Value, json};
 
@@ -56,8 +55,6 @@ actions!(
         Cancel,
         TimeOnly,
         ReloadScene,
-        CloseWindow,
-        ToggleFullScreen,
         ZoomFit,
         ZoomIn,
         ZoomOut,
@@ -82,7 +79,7 @@ enum Pop {
 }
 
 /// The narrowest the player column gets: the transport at its most compact.
-const MIN_PLAYER_W: f32 = 736.0;
+pub const MIN_PLAYER_W: f32 = 736.0;
 /// How long the page may take to answer an inspect before the note is made
 /// without its lines.
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -280,8 +277,11 @@ pub struct SceneView {
     job: Option<render::Job>,
     flash: Option<SharedString>,
     flash_task: Option<Task<()>>,
-    /// The content size to restore, last seen outside full screen.
-    size: Option<[f32; 2]>,
+    /// The title bar leaves room on its left for the window's traffic
+    /// lights and the sidebar toggle: the sidebar is hidden.
+    inset: bool,
+    /// Whether the theme last sent to the page was the dark one.
+    theme_sent: Option<bool>,
     chat: Entity<ChatPanel>,
     /// The scene as the agent's hooks and tools see it.
     feed: Feed,
@@ -289,6 +289,18 @@ pub struct SceneView {
     highlight: Option<Region>,
     highlight_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What a scene is doing, for the sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneStatus {
+    Quiet,
+    /// The agent is taking a turn.
+    Working,
+    /// The scene's last load or reload failed.
+    Failed,
+    /// A render is running.
+    Rendering,
 }
 
 /// The backend of a new chat: `SCENEMUX_AGENT` (`claude` or `pi`), else
@@ -347,7 +359,7 @@ impl SceneView {
             while let Ok(q) = query_rx.recv().await {
                 let shown = this
                     .update(cx, |this, cx| this.show_frame(q.t, q.region, cx))
-                    .unwrap_or_else(|_| Err("the scene's window has closed".into()));
+                    .unwrap_or_else(|_| Err("the scene has closed".into()));
                 let _ = q.reply.send(shown);
             }
         })
@@ -378,15 +390,6 @@ impl SceneView {
                 PanelEvent::Seek { t, region } => this.show_chip(*t, *region, cx),
                 PanelEvent::Changed => this.persist(cx),
             }),
-            // Render picks the theme; redraw everything when it changes.
-            cx.observe_window_appearance(window, |_, window, _| window.refresh()),
-            cx.observe_window_bounds(window, |this, window, cx| {
-                if !window.is_fullscreen() {
-                    let s = window.viewport_size();
-                    this.size = Some([f32::from(s.width), f32::from(s.height)]);
-                }
-                this.persist(cx);
-            }),
             cx.on_release(|this, cx| {
                 this.persist(cx);
                 if let Some(j) = this.job.take() {
@@ -394,7 +397,6 @@ impl SceneView {
                 }
             }),
         ];
-        let initial = window.viewport_size();
         let mut this = SceneView {
             scene: served.scene,
             root: served.root,
@@ -451,9 +453,8 @@ impl SceneView {
             job: None,
             flash: None,
             flash_task: None,
-            size: state
-                .window
-                .or(Some([f32::from(initial.width), f32::from(initial.height)])),
+            inset: false,
+            theme_sent: None,
             chat,
             feed,
             highlight: None,
@@ -462,13 +463,11 @@ impl SceneView {
         };
         this.create_webview(window);
         this.refresh_watch();
-        window.set_window_title(&this.title());
-        #[cfg(debug_assertions)]
-        crate::webview::float_window(window);
         this
     }
 
-    fn title(&self) -> String {
+    /// The window's title while this scene is shown.
+    pub fn title(&self) -> String {
         let name = self
             .scene
             .file_name()
@@ -557,7 +556,7 @@ impl SceneView {
                     self.persist(cx);
                 }
             }
-            "ready" => self.on_ready(generation, &v, window, cx),
+            "ready" => self.on_ready(generation, &v, cx),
             "load-error" => {
                 if let Some(e) = errors::parse(&v, &self.server.origin()) {
                     self.load_failed(generation, e, cx);
@@ -599,7 +598,6 @@ impl SceneView {
         &mut self,
         generation: u64,
         v: &Value,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Ready::Commit { .. } = self.reload.ready(generation) {
@@ -609,7 +607,6 @@ impl SceneView {
                 self.eval("host.flash()");
             }
             self.dismissed = None;
-            window.set_window_title(&self.title());
             self.send_marks();
             self.refresh_watch();
             // Scenes fetch some files after they're ready; pick those up.
@@ -1330,8 +1327,9 @@ impl SceneView {
     }
 
     /// The theme's colours for the page: the letterbox and the frame's ring.
-    fn send_theme(&self, cx: &App) {
+    fn send_theme(&mut self, cx: &App) {
         let t = crate::theme::theme(cx);
+        self.theme_sent = Some(t.dark);
         let css = crate::theme::Theme::css;
         let vars = json!({
             "--stage": css(t.stage),
@@ -1731,12 +1729,69 @@ impl SceneView {
             t: round3(self.current_t()),
             speed: self.speed,
             range: self.range.map(|(a, b)| [a, b]),
-            window: self.size,
             column: self.column,
             chat_width: self.chat_w,
             notes: self.notes.clone(),
             chat: Some(self.chat.read(cx).record.clone()).filter(|r| r.started()),
         }
+    }
+
+    /// Shows or hides the scene's page, as the sidebar switches scenes. A
+    /// hidden scene stops playing.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if !shown && self.playing {
+            let t = self.current_t();
+            self.set_t(t);
+            self.playing = false;
+            self.command("pause()");
+        }
+        if !shown {
+            self.peek = false;
+            self.pan = None;
+            self.tl_drag = None;
+            self.chat_drag = None;
+        }
+        if let Some(w) = &self.web {
+            if !shown {
+                w.blur();
+            }
+            w.set_hidden(!shown);
+        }
+        cx.notify();
+    }
+
+    pub fn set_inset(&mut self, inset: bool, cx: &mut Context<Self>) {
+        if self.inset != inset {
+            self.inset = inset;
+            cx.notify();
+        }
+    }
+
+    pub fn focus_handle_of(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    pub fn chat(&self) -> &Entity<ChatPanel> {
+        &self.chat
+    }
+
+    /// What the sidebar shows beside the scene.
+    pub fn sidebar_status(&self, cx: &App) -> SceneStatus {
+        if self.chat.read(cx).busy() {
+            SceneStatus::Working
+        } else if self.reload.last_failure().is_some() {
+            SceneStatus::Failed
+        } else if self.job.is_some() {
+            SceneStatus::Rendering
+        } else {
+            SceneStatus::Quiet
+        }
+    }
+
+    /// Whether nothing is going on that unloading the scene would stop: no
+    /// agent turn and no render.
+    pub fn idle(&self, cx: &App) -> bool {
+        !self.chat.read(cx).busy() && self.job.is_none()
     }
 
     pub fn persist(&self, cx: &mut App) {
@@ -1845,39 +1900,22 @@ impl Focusable for SceneView {
 }
 
 mod chrome;
+pub use chrome::{LIGHTS_W, TITLE_H};
 mod column;
 mod render;
 mod timeline;
 mod transport;
 
-/// Opens a window for a scene. `server` serves its root.
-pub fn open(served: Served, cx: &mut App) -> anyhow::Result<WindowHandle<SceneView>> {
+/// A view of the scene in `window`, with a server for its root and its
+/// saved state.
+pub fn new_view(
+    served: Served,
+    window: &mut Window,
+    cx: &mut App,
+) -> anyhow::Result<Entity<SceneView>> {
     let server = SceneServer::start_with(&served.root, Some(host::control_handler()))?;
     let state = Store::get(cx, &served.scene);
-    let content = state
-        .window
-        .map(|[w, h]| size(px(w), px(h)))
-        .unwrap_or_else(|| size(px(1320.), px(820.)));
-    let handle = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::centered(content, cx)),
-            window_min_size: Some(size(px(MIN_PLAYER_W), px(520.))),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: None,
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(13.), px(13.))),
-            }),
-            focus: true,
-            show: true,
-            ..Default::default()
-        },
-        |window, cx| cx.new(|cx| SceneView::new(served, server, state, window, cx)),
-    )?;
-    handle.update(cx, |this, window, cx| {
-        window.focus(&this.focus, cx);
-        window.activate_window();
-    })?;
-    Ok(handle)
+    Ok(cx.new(|cx| SceneView::new(served, server, state, window, cx)))
 }
 
 /// The local wall-clock time, `14:02:11`.

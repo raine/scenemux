@@ -1,35 +1,20 @@
-//! The app process: one window per scene, keyed by the scene's real path,
-//! and the IPC server that `scenemux open` talks to.
+//! The app process: the main window with its scenes, and the IPC server
+//! that `scenemux open` talks to.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Result;
-use gpui::{
-    App, Global, KeyBinding, Menu, MenuItem, PathPromptOptions, SystemMenuType, WindowHandle,
-    actions,
-};
+use gpui::{App, Global, KeyBinding, Menu, MenuItem, PathPromptOptions, SystemMenuType, actions};
 
 use crate::assets::Assets;
-use crate::chat::agent;
 use crate::ipc::{self, ChatOpen, Incoming, Reply, Request};
-use crate::scene_view::{self, *};
+use crate::scene_view::*;
+use crate::shell::{self, *};
 use crate::store::Store;
 use crate::text_input;
-use crate::start;
 
 actions!(scenemux_app, [Open, Quit]);
-
-/// The open scene windows.
-#[derive(Default)]
-struct Windows(Vec<(PathBuf, WindowHandle<SceneView>)>);
-
-impl Global for Windows {}
-
-/// The start window, while it's open.
-struct StartWindow(WindowHandle<start::Start>);
-
-impl Global for StartWindow {}
 
 /// Runs the app, unless one is running already, in which case it is asked
 /// to come forward.
@@ -82,33 +67,27 @@ fn run() -> Result<()> {
 
     let application = gpui_platform::application().with_assets(Assets);
     application.on_reopen(|cx| {
-        if windows(cx).is_empty() {
-            show_start(cx);
+        if shell::main(cx).is_none() {
+            show_main(cx);
         }
     });
     application.run(move |cx: &mut App| {
         Store::init(cx);
         crate::theme::init(cx);
-        cx.set_global(Windows::default());
         bind_keys(cx);
         set_menus(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &Open, cx| prompt_for_scene(cx));
         cx.on_window_closed(|cx, id| {
-            cx.global_mut::<Windows>()
-                .0
-                .retain(|(_, h)| h.window_id() != id);
-            if cx.try_global::<StartWindow>().is_some_and(|s| s.0.window_id() == id) {
-                cx.remove_global::<StartWindow>();
-            }
-            if nothing_open(cx) && !cx.has_global::<Prompting>() {
+            shell::closed(id, cx);
+            if shell::main(cx).is_none() && !cx.has_global::<Prompting>() {
                 cx.quit();
             }
         })
         .detach();
         cx.on_app_quit(|cx| {
-            for h in windows(cx) {
-                h.update(cx, |w, _, cx| w.persist(cx)).ok();
+            if let Some(h) = shell::main(cx) {
+                h.update(cx, |s, _, cx| s.persist_all(cx)).ok();
             }
             Store::flush(cx);
             async {}
@@ -122,19 +101,13 @@ fn run() -> Result<()> {
         })
         .detach();
         cx.activate(true);
-        // Nothing names a scene when macOS opens the app, so offer one, as
-        // `scenemux open` without a scene does.
+        // Nothing names a scene when macOS opens the app: show the window
+        // as it was, as `scenemux open` without a scene does.
         if launched_as_app() {
-            show_start(cx);
+            show_main(cx);
         }
     });
     Ok(())
-}
-
-fn windows(cx: &App) -> Vec<WindowHandle<SceneView>> {
-    cx.try_global::<Windows>()
-        .map(|w| w.0.iter().map(|(_, h)| *h).collect())
-        .unwrap_or_default()
 }
 
 fn handle(request: Request, cx: &mut App) -> Reply {
@@ -142,16 +115,7 @@ fn handle(request: Request, cx: &mut App) -> Reply {
     let result = match scene {
         Some(scene) => open_scene(&scene, chat, cx),
         None => {
-            cx.activate(true);
-            match windows(cx).first() {
-                Some(h) => {
-                    let h = *h;
-                    cx.defer(move |cx| {
-                        h.update(cx, |_, window, _| window.activate_window()).ok();
-                    });
-                }
-                None => show_start(cx),
-            }
+            show_main(cx);
             Ok(None)
         }
     };
@@ -161,66 +125,27 @@ fn handle(request: Request, cx: &mut App) -> Reply {
     }
 }
 
-/// Brings the scene's window forward, opening one if it has none, and
+/// Shows the scene in the main window, opening the window if needed, and
 /// applies `chat` to the scene's chat. Returns what to tell the user.
 pub fn open_scene(scene: &Path, chat: ChatOpen, cx: &mut App) -> Result<Option<String>> {
-    let served = engine::scene::served(scene, None)?;
     cx.activate(true);
-    let existing = cx
-        .global::<Windows>()
-        .0
-        .iter()
-        .find(|(p, _)| *p == served.scene)
-        .map(|(_, h)| *h);
-    if let Some(h) = existing {
-        let note = h.update(cx, |w, _, cx| w.open_chat(chat, cx))?;
-        cx.defer(move |cx| {
-            h.update(cx, |_, window, _| window.activate_window()).ok();
-        });
-        return Ok(note);
-    }
-    let mut state = Store::get(cx, &served.scene);
-    let (replacement, note) = agent::on_open(
-        state.chat.as_ref(),
-        chat.fork,
-        chat.replace,
-        chat.new_chat,
-        &served.root,
-        &crate::state::data_dir()?,
-        scene_view::default_backend(),
-    );
-    if let Some(r) = replacement {
-        state.chat = Some(r);
-        Store::set(cx, &served.scene, state);
-    }
-    let key = served.scene.clone();
-    let handle = scene_view::open(served, cx)?;
-    Store::touch(cx, &key);
-    cx.global_mut::<Windows>().0.push((key, handle));
-    if let Some(s) = cx.try_global::<StartWindow>().map(|s| s.0) {
-        cx.remove_global::<StartWindow>();
-        // The start window may be what's opening the scene, so it closes
-        // once that update is over.
-        cx.defer(move |cx| {
-            s.update(cx, |_, window, _| window.remove_window()).ok();
-        });
-    }
+    let main = shell::main_window(false, cx)?;
+    let note = main.update(cx, |s, window, cx| s.open(scene, chat, window, cx))??;
+    cx.defer(move |cx| {
+        main.update(cx, |_, window, _| window.activate_window()).ok();
+    });
     Ok(note)
 }
 
-/// Whether no window is open: no scene, and no start window.
-fn nothing_open(cx: &App) -> bool {
-    cx.global::<Windows>().0.is_empty() && !cx.has_global::<StartWindow>()
-}
-
-/// Brings the start window forward, opening it if needed.
-fn show_start(cx: &mut App) {
-    if let Some(s) = cx.try_global::<StartWindow>().map(|s| s.0) {
-        s.update(cx, |_, window, _| window.activate_window()).ok();
-        return;
-    }
-    match start::open(cx) {
-        Ok(h) => cx.set_global(StartWindow(h)),
+/// Brings the main window forward, opening it as it was if needed.
+fn show_main(cx: &mut App) {
+    cx.activate(true);
+    match shell::main_window(true, cx) {
+        Ok(h) => {
+            cx.defer(move |cx| {
+                h.update(cx, |_, window, _| window.activate_window()).ok();
+            });
+        }
         Err(e) => {
             eprintln!("scenemux: {e:#}");
             prompt_for_scene(cx);
@@ -253,7 +178,7 @@ pub fn prompt_for_scene(cx: &mut App) {
             {
                 eprintln!("scenemux: {e:#}");
             }
-            if nothing_open(cx) {
+            if shell::main(cx).is_none() {
                 cx.quit();
             }
         });
@@ -299,13 +224,19 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-.", StopAgent, Some("Player")),
         KeyBinding::new("shift-cmd-n", NewChat, Some("Player")),
         KeyBinding::new("cmd-enter", StartRender, Some("Player")),
-        KeyBinding::new("cmd-w", CloseWindow, Some("Player")),
-        KeyBinding::new("cmd-w", CloseWindow, Some("Start")),
-        KeyBinding::new("cmd-n", start::NewScene, Some("Start")),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, Some("Player")),
+        KeyBinding::new("cmd-w", CloseScene, None),
+        KeyBinding::new("cmd-n", NewScene, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
+        KeyBinding::new("ctrl-tab", NextScene, None),
+        KeyBinding::new("ctrl-shift-tab", PrevScene, None),
+        KeyBinding::new("cmd-}", NextScene, None),
+        KeyBinding::new("cmd-{", PrevScene, None),
         KeyBinding::new("cmd-o", Open, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
+    let digits = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
+    cx.bind_keys(digits.iter().enumerate().map(|(i, k)| KeyBinding::new(k, SelectScene(i), None)));
 }
 
 fn set_menus(cx: &mut App) {
@@ -316,14 +247,20 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Quit scenemux", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("New Scene…", NewScene),
             MenuItem::action("Open Scene…", Open),
             MenuItem::separator(),
             MenuItem::action("Reload Scene", ReloadScene),
             MenuItem::action("Render…", RenderScene),
-            MenuItem::action("Close Window", CloseWindow),
+            MenuItem::action("Close Scene", CloseScene),
         ]),
         Menu::new("View").items([
+            MenuItem::action("Show / Hide Sidebar", ToggleSidebar),
             MenuItem::action("Show / Hide Chat", ToggleNotes),
+            MenuItem::separator(),
+            MenuItem::action("Next Scene", NextScene),
+            MenuItem::action("Previous Scene", PrevScene),
+            MenuItem::separator(),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
         ]),
         Menu::new("Help").items([MenuItem::action("Keyboard Shortcuts", ToggleHelp)]),

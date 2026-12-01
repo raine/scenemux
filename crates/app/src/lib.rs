@@ -1,5 +1,5 @@
-//! scenemux's desktop app: one window per scene, the scene in an embedded
-//! WebKit view, the timeline and notes drawn by GPUI.
+//! scenemux's desktop app: one window with a sidebar of scenes, each scene
+//! in an embedded WebKit view, the timeline and chat drawn by GPUI.
 
 mod app;
 mod assets;
@@ -13,8 +13,8 @@ pub mod ipc;
 pub mod notes;
 pub mod reload;
 mod scene_view;
+mod shell;
 pub mod state;
-mod start;
 mod store;
 mod text_input;
 mod theme;

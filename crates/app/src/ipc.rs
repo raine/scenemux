@@ -39,8 +39,8 @@ const MAX_REQUEST: u64 = 16 * 1024;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "lowercase")]
 pub enum Request {
-    /// Show the scene's window, opening one if it has none. Without a scene,
-    /// bring the app forward (asking for a scene if no window is open).
+    /// Show the scene in the app's window, loading it if needed. Without a
+    /// scene, bring the window forward as it was.
     Open {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scene: Option<PathBuf>,

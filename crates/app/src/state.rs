@@ -1,7 +1,7 @@
-//! What the app remembers per scene, and where it keeps it.
+//! What the app remembers, per scene and across them, and where it keeps it.
 //!
 //! One JSON file in the data directory maps each scene's real path to its
-//! [`ProjectState`]. Only the app process (which holds the app lock) writes
+//! [`ProjectState`], beside the main window's [`AppState`]. Only the app process (which holds the app lock) writes
 //! it, replacing it atomically.
 
 use std::collections::BTreeMap;
@@ -48,8 +48,6 @@ pub struct ProjectState {
     pub speed: f64,
     /// The looped range in seconds.
     pub range: Option<[f64; 2]>,
-    /// The window's content size in points.
-    pub window: Option<[f32; 2]>,
     /// Whether the side column is open.
     pub column: bool,
     /// The chat column's width in points.
@@ -67,7 +65,6 @@ impl Default for ProjectState {
             t: 0.0,
             speed: 1.0,
             range: None,
-            window: None,
             column: true,
             chat_width: CHAT_WIDTH.1,
             notes: vec![],
@@ -85,11 +82,6 @@ impl ProjectState {
         if !SPEEDS.contains(&self.speed) {
             self.speed = 1.0;
         }
-        if let Some([w, h]) = self.window
-            && !(w.is_finite() && h.is_finite() && w >= 200.0 && h >= 150.0)
-        {
-            self.window = None;
-        }
         if let Some([a, b]) = self.range
             && !(a.is_finite() && b.is_finite() && a >= 0.0 && b > a)
         {
@@ -104,6 +96,59 @@ impl ProjectState {
     }
 }
 
+/// The sidebar's narrowest, default and widest width in points.
+pub const SIDEBAR_WIDTH: (f32, f32, f32) = (180.0, 232.0, 360.0);
+
+/// What the app remembers across scenes: the main window and its sidebar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppState {
+    /// The main window's content size in points.
+    pub window: Option<[f32; 2]>,
+    /// Whether the sidebar is shown.
+    pub sidebar: bool,
+    /// The sidebar's width in points.
+    pub sidebar_width: f32,
+    /// The scenes listed as open, in the sidebar's order.
+    pub open: Vec<PathBuf>,
+    /// The scene shown.
+    pub current: Option<PathBuf>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            window: None,
+            sidebar: true,
+            sidebar_width: SIDEBAR_WIDTH.1,
+            open: vec![],
+            current: None,
+        }
+    }
+}
+
+impl AppState {
+    /// The state with out-of-range values replaced by defaults, and scenes
+    /// that no longer exist left out.
+    pub fn sanitized(mut self) -> Self {
+        if let Some([w, h]) = self.window
+            && !(w.is_finite() && h.is_finite() && w >= 200.0 && h >= 150.0)
+        {
+            self.window = None;
+        }
+        self.sidebar_width = if self.sidebar_width.is_finite() {
+            self.sidebar_width.clamp(SIDEBAR_WIDTH.0, SIDEBAR_WIDTH.2)
+        } else {
+            SIDEBAR_WIDTH.1
+        };
+        self.open.retain(|p| p.is_file());
+        if self.current.as_ref().is_some_and(|c| !self.open.contains(c)) {
+            self.current = None;
+        }
+        self
+    }
+}
+
 /// Every scene's state, keyed by its real path.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Projects {
@@ -112,6 +157,8 @@ pub struct Projects {
     /// When each scene was last opened, in seconds since the epoch.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     opened: BTreeMap<PathBuf, u64>,
+    #[serde(default)]
+    app: AppState,
 }
 
 impl Projects {
@@ -159,6 +206,19 @@ impl Projects {
             return false;
         }
         self.projects.insert(scene.to_path_buf(), state);
+        true
+    }
+
+    pub fn app(&self) -> AppState {
+        self.app.clone().sanitized()
+    }
+
+    /// Sets the app's state; returns whether it changed.
+    pub fn set_app(&mut self, app: AppState) -> bool {
+        if self.app == app {
+            return false;
+        }
+        self.app = app;
         true
     }
 
@@ -231,7 +291,6 @@ mod tests {
             t: 4.25,
             speed: 0.5,
             range: Some([1.5, 4.0]),
-            window: Some([1200.0, 800.0]),
             column: false,
             chat_width: 480.0,
             notes: vec![],
@@ -270,6 +329,29 @@ mod tests {
         .unwrap();
         let p = Projects::load(dir.path()).get(Path::new("/s.html"));
         assert_eq!(p, ProjectState::default());
+    }
+
+    #[test]
+    fn app_state_round_trips_and_drops_missing_scenes() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.html");
+        std::fs::write(&a, "").unwrap();
+        let gone = dir.path().join("gone.html");
+        let mut p = Projects::default();
+        assert!(p.set_app(AppState {
+            window: Some([1400.0, 900.0]),
+            sidebar: false,
+            sidebar_width: 9000.0,
+            open: vec![gone.clone(), a.clone()],
+            current: Some(gone),
+        }));
+        save(dir.path(), &p.to_json()).unwrap();
+        let app = Projects::load(dir.path()).app();
+        assert_eq!(app.window, Some([1400.0, 900.0]));
+        assert!(!app.sidebar);
+        assert_eq!(app.sidebar_width, SIDEBAR_WIDTH.2);
+        assert_eq!(app.open, vec![a]);
+        assert_eq!(app.current, None);
     }
 
     #[test]

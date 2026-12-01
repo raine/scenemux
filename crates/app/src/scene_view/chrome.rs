@@ -16,7 +16,7 @@ pub const TITLE_H: f32 = 38.0;
 /// The status caption's height.
 pub const STATUS_H: f32 = 28.0;
 /// Room for the traffic lights at the title bar's left.
-const LIGHTS_W: f32 = 78.0;
+pub const LIGHTS_W: f32 = 78.0;
 
 /// What the status caption shows, most urgent first.
 enum Status {
@@ -95,7 +95,7 @@ impl SceneView {
             .items_center()
             .gap(px(10.))
             .h(px(TITLE_H))
-            .pl(px(LIGHTS_W))
+            .pl(px(if self.inset { LIGHTS_W } else { 14. }))
             .pr(px(8.))
             .bg(t.panel)
             .border_b_1()
@@ -106,6 +106,7 @@ impl SceneView {
                 }
             })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .when(self.inset, |d| d.child(crate::shell::sidebar_toggle(t)))
             .child(
                 div()
                     .flex_none()
@@ -594,7 +595,9 @@ impl SceneView {
 
 impl Render for SceneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if crate::theme::sync(window, cx) {
+        crate::theme::sync(window, cx);
+        // A scene hidden while the appearance changed catches up here.
+        if self.page_up && self.theme_sent != Some(theme(cx).dark) {
             self.send_theme(cx);
         }
         // The agent's look lasts as long as its turn.
@@ -696,11 +699,6 @@ impl Render for SceneView {
                     this.start_load(cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
-                this.persist(cx);
-                window.remove_window();
-            }))
-            .on_action(cx.listener(|_, _: &ToggleFullScreen, window, _| window.toggle_fullscreen()))
             .size_full()
             .flex()
             .flex_col()

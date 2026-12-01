@@ -83,13 +83,22 @@ app mock. The rendering commands take `--root` to serve another directory.
 
 ## Player
 
-`scenemux open [scene]` opens the scene in the app, starting the app if it
-isn't running, or brings the scene's window forward if it's already open.
-Each scene gets one window. Opening the app from Finder or the Dock, or
-`scenemux open` from a folder with no scene, shows a start window: drop a
-scene on it, choose one, reopen a recent one, or start a new one from the
-`scenemux init` template (⌘N). The app keeps each scene's time, speed, loop, window size, notes and
-chat in `~/Library/Application Support/scenemux/`.
+`scenemux open [scene]` shows the scene in the app's window, starting the
+app if it isn't running. A sidebar lists the open scenes, with recent ones
+below them; ⌘1 to ⌘9 or ⌃Tab switch between them, ⌘W closes one and ⌃⌘S
+hides the sidebar. Opening the app from Finder or the Dock, or `scenemux
+open` from a folder with no scene, brings the window back as it was. With no
+scene open, drop one on the window, choose one (⌘O), or start a new one from
+the `scenemux init` template (⌘N).
+
+A scene keeps playing its part while another is shown: its agent works on,
+and it reloads when its files change, with a dot in the sidebar while the
+agent works and after it finishes. A scene left hidden for 15 minutes with
+no agent turn or render running is unloaded until it's picked again; its
+chat resumes where it was. Closing a scene stops its agent.
+
+The app keeps each scene's time, speed, loop, notes and chat, and the open
+scenes, in `~/Library/Application Support/scenemux/`.
 
 - Space plays, ←/→ step a frame (⇧: a second), [ and ] jump between segments,
   L loops the current one (or double-click it on the timeline), and , and .
