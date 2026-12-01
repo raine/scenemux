@@ -47,7 +47,10 @@ impl SceneWindow {
         }
     }
 
-    fn live_pill(&self, t: &Theme) -> Div {
+    /// The scene's load state while it needs attention: loading, reloading
+    /// or failed. A scene that loaded shows nothing; the stage flashes when
+    /// it reloads.
+    fn live_pill(&self, t: &Theme) -> Option<Div> {
         let pill = |dot: gpui::Hsla, label: String, fg: gpui::Hsla, bg: Option<gpui::Hsla>| {
             div()
                 .flex()
@@ -62,7 +65,7 @@ impl SceneWindow {
                 .child(label)
         };
         if self.reload.pending().is_some() && self.reload.shown().is_some() {
-            return pill(t.note, "Reloading…".into(), t.tx2, Some(t.raise2));
+            return Some(pill(t.note, "Reloading…".into(), t.tx2, Some(t.raise2)));
         }
         if self.reload.last_failure().is_some() {
             let label = match (self.reload.shown(), &self.loaded_clock) {
@@ -70,14 +73,10 @@ impl SceneWindow {
                 (Some(_), None) => "Reload failed".into(),
                 (None, _) => "Load failed".into(),
             };
-            return pill(t.err, label, t.err, Some(t.err_bg));
+            return Some(pill(t.err, label, t.err, Some(t.err_bg)));
         }
-        let label = match self.loaded_at {
-            Some(at) => format!("Live · reloaded {}", ago(at.elapsed())),
-            None if self.reload.pending().is_some() => "Loading…".into(),
-            None => "Live".into(),
-        };
-        pill(t.ok, label, t.tx2, None)
+        (self.loaded_at.is_none() && self.reload.pending().is_some())
+            .then(|| pill(t.note, "Loading…".into(), t.tx2, Some(t.raise2)))
     }
 
     fn render_titlebar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -122,7 +121,7 @@ impl SceneWindow {
                     .text_color(t.tx3)
                     .child(self.short_path()),
             )
-            .child(self.live_pill(t))
+            .children(self.live_pill(t))
             .child(div().flex_1())
             .child(self.render_button(t, cx))
             .child(
@@ -590,17 +589,6 @@ impl SceneWindow {
                         .group_hover("split", move |s| s.bg(accent)),
                 ),
         )
-    }
-}
-
-/// `5s ago`, `3 min ago`.
-fn ago(d: std::time::Duration) -> String {
-    let s = d.as_secs();
-    match s {
-        0..=4 => "just now".into(),
-        5..=59 => format!("{s}s ago"),
-        60..=3599 => format!("{} min ago", s / 60),
-        _ => format!("{} h ago", s / 3600),
     }
 }
 
