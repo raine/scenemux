@@ -4409,6 +4409,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "engine",
+ "tempfile",
 ]
 
 [[package]]
