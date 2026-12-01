@@ -158,6 +158,10 @@ CRF 14, BT.709.
 
 ## Agents
 
-`skills/scenemux/SKILL.md` teaches a coding agent the scene contract and the
-workflow. Link it into the agent's skills directory, for example
-`ln -s ~/code/scenemux/skills/scenemux ~/.claude/skills/scenemux`.
+The scenemux skill teaches a coding agent the scene contract and the
+workflow. `scenemux skill` prints it, and `scenemux skill install` installs
+it for Claude Code (`~/.claude/skills/scenemux`) and every pi profile
+(`~/.pi*/agent/skills/scenemux`). The installed skill is a stub that runs
+`scenemux skill`, so the instructions always match the installed binary. The
+install leaves alone a `scenemux` skill it didn't create. The app's chat
+gets the same instructions without it.

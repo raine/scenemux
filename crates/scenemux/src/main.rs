@@ -11,6 +11,8 @@ use engine::imaging::Rect;
 use engine::stills::RenderOptions;
 use engine::video::VideoOptions;
 
+mod skill;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "scenemux",
@@ -42,6 +44,11 @@ enum Cmd {
     /// Run the app in this process (what `open` launches)
     #[command(hide = true)]
     App,
+    /// Print the instructions of the scenemux agent skill
+    Skill {
+        #[command(subcommand)]
+        command: Option<skill::Command>,
+    },
     /// Start a scene from the template
     Init {
         /// Directory to put scene.html, storyboard.md and .gitignore in
@@ -191,6 +198,16 @@ fn main() -> ExitCode {
     let command = match cli.command {
         Some(Cmd::Serve { .. }) => return serve_removed(),
         Some(Cmd::App) => return app::run_app(),
+        Some(Cmd::Skill { command }) => {
+            return match skill::main(command) {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::FAILURE,
+                Err(e) => {
+                    eprintln!("scenemux: {e:#}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         // Finder or the Dock opening the bundle: be the app.
         None if app::launched_as_app() => return app::run_app(),
         None => return print_help(),
@@ -347,7 +364,7 @@ fn run(cmd: Cmd, cancel: &CancelToken) -> Result<()> {
                 built.bytes as f64 / 1e6
             );
         }
-        Cmd::Serve { .. } | Cmd::App => unreachable!("main runs these"),
+        Cmd::Serve { .. } | Cmd::App | Cmd::Skill { .. } => unreachable!("main runs these"),
     }
     Ok(())
 }

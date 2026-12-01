@@ -8,16 +8,14 @@ use std::path::Path;
 
 use super::attach::{CONTEXT_CLOSE, CONTEXT_OPEN};
 
-/// The skill, compiled in so the installed app needs no file beside it.
-pub const SKILL: &str = include_str!("../../../../skills/scenemux/SKILL.md");
+/// The scenemux skill's instructions, compiled in so the installed app
+/// needs no file beside it. `scenemux skill` prints them, and the skill
+/// that agents install loads them from there.
+pub const SKILL: &str = include_str!("skill.md");
 
 /// The instructions for an agent working on `scene` in `root`.
 pub fn instructions(scene: &Path, root: &Path) -> String {
-    let skill = SKILL
-        .strip_prefix("---")
-        .and_then(|s| s.split_once("\n---\n"))
-        .map_or(SKILL, |(_, body)| body)
-        .trim();
+    let skill = SKILL.trim();
     format!(
         "You are the agent in the scenemux desktop app's chat, working on the scene {scene} \
          with the user. The working directory is {root}, the scene's repository.\n\
@@ -53,7 +51,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn instructions_carry_the_skill_without_its_frontmatter() {
+    fn instructions_carry_the_skill() {
         let s = instructions(Path::new("/r/v/scene.html"), Path::new("/r"));
         assert!(s.contains("/r/v/scene.html"));
         assert!(s.contains("`frame` tool"));
