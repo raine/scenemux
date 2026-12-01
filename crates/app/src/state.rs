@@ -50,8 +50,6 @@ pub struct ProjectState {
     pub range: Option<[f64; 2]>,
     /// Whether the side column is open.
     pub column: bool,
-    /// The chat column's width in points.
-    pub chat_width: f32,
     /// Kept annotations.
     pub notes: Vec<Annotation>,
     /// The scene's agent chat.
@@ -66,7 +64,6 @@ impl Default for ProjectState {
             speed: 1.0,
             range: None,
             column: true,
-            chat_width: CHAT_WIDTH.1,
             notes: vec![],
             chat: None,
         }
@@ -87,11 +84,6 @@ impl ProjectState {
         {
             self.range = None;
         }
-        self.chat_width = if self.chat_width.is_finite() {
-            self.chat_width.clamp(CHAT_WIDTH.0, CHAT_WIDTH.2)
-        } else {
-            CHAT_WIDTH.1
-        };
         self
     }
 }
@@ -109,6 +101,8 @@ pub struct AppState {
     pub sidebar: bool,
     /// The sidebar's width in points.
     pub sidebar_width: f32,
+    /// The chat column's width in points, the same for every scene.
+    pub chat_width: f32,
     /// The scenes listed as open, in the sidebar's order.
     pub open: Vec<PathBuf>,
     /// Scenes archived from the sidebar, the most recently archived first.
@@ -123,6 +117,7 @@ impl Default for AppState {
             window: None,
             sidebar: true,
             sidebar_width: SIDEBAR_WIDTH.1,
+            chat_width: CHAT_WIDTH.1,
             open: vec![],
             archived: vec![],
             current: None,
@@ -143,6 +138,11 @@ impl AppState {
             self.sidebar_width.clamp(SIDEBAR_WIDTH.0, SIDEBAR_WIDTH.2)
         } else {
             SIDEBAR_WIDTH.1
+        };
+        self.chat_width = if self.chat_width.is_finite() {
+            self.chat_width.clamp(CHAT_WIDTH.0, CHAT_WIDTH.2)
+        } else {
+            CHAT_WIDTH.1
         };
         self.open.retain(|p| p.is_file());
         self.archived.retain(|p| p.is_file());
@@ -296,7 +296,6 @@ mod tests {
             speed: 0.5,
             range: Some([1.5, 4.0]),
             column: false,
-            chat_width: 480.0,
             notes: vec![],
             chat: None,
         };
@@ -346,6 +345,7 @@ mod tests {
             window: Some([1400.0, 900.0]),
             sidebar: false,
             sidebar_width: 9000.0,
+            chat_width: 10.0,
             open: vec![gone.clone(), a.clone()],
             archived: vec![gone.clone()],
             current: Some(gone),
@@ -355,6 +355,7 @@ mod tests {
         assert_eq!(app.window, Some([1400.0, 900.0]));
         assert!(!app.sidebar);
         assert_eq!(app.sidebar_width, SIDEBAR_WIDTH.2);
+        assert_eq!(app.chat_width, CHAT_WIDTH.0);
         assert_eq!(app.open, vec![a]);
         assert_eq!(app.current, None);
         assert!(app.archived.is_empty());

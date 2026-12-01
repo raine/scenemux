@@ -545,7 +545,7 @@ impl SceneView {
             self.scrub_to(from, cx);
         }
         if self.chat_drag.take().is_some() {
-            self.persist(cx);
+            Store::set_chat_width(cx, self.chat_w);
         }
         if let Some(region) = self.drag_region() {
             self.open_editor(Some(region), window, cx);
@@ -571,7 +571,7 @@ impl SceneView {
                     cx.listener(|this, e: &MouseDownEvent, _, cx| {
                         if e.click_count == 2 {
                             this.chat_w = CHAT_WIDTH.1;
-                            this.persist(cx);
+                            Store::set_chat_width(cx, this.chat_w);
                         } else {
                             this.chat_drag = Some((e.position.x, this.chat_w));
                         }

@@ -61,6 +61,13 @@ impl Store {
         }
     }
 
+    /// Sets the chat column's width for every scene.
+    pub fn set_chat_width(cx: &mut App, width: f32) {
+        let mut app = Self::app(cx);
+        app.chat_width = width;
+        Self::set_app(cx, app);
+    }
+
     /// Saves the state a moment from now.
     fn mark_dirty(cx: &mut App) {
         let store = cx.global_mut::<Store>();

@@ -445,7 +445,7 @@ impl SceneView {
             tl_drag: None,
             column: state.column,
             tray_open: true,
-            chat_w: state.chat_width,
+            chat_w: Store::app(cx).chat_width,
             chat_drag: None,
             pop: None,
             pop_dismissed: None,
@@ -1730,7 +1730,6 @@ impl SceneView {
             speed: self.speed,
             range: self.range.map(|(a, b)| [a, b]),
             column: self.column,
-            chat_width: self.chat_w,
             notes: self.notes.clone(),
             chat: Some(self.chat.read(cx).record.clone()).filter(|r| r.started()),
         }
@@ -1739,6 +1738,10 @@ impl SceneView {
     /// Shows or hides the scene's page, as the sidebar switches scenes. A
     /// hidden scene stops playing.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown {
+            // Another scene may have resized the chat column.
+            self.chat_w = Store::app(cx).chat_width;
+        }
         if !shown && self.playing {
             let t = self.current_t();
             self.set_t(t);

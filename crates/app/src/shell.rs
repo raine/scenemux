@@ -472,6 +472,7 @@ impl Shell {
                 window: self.size,
                 sidebar: self.sidebar,
                 sidebar_width: self.sidebar_w,
+                chat_width: Store::app(cx).chat_width,
                 open: self.slots.iter().map(|s| s.scene.clone()).collect(),
                 archived: self.archived.clone(),
                 current: self.current.map(|i| self.slots[i].scene.clone()),
