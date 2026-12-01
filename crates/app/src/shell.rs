@@ -38,8 +38,8 @@ pub struct SelectScene(pub usize);
 /// How long a hidden scene with nothing going on stays loaded.
 pub const UNLOAD_AFTER: Duration = Duration::from_secs(15 * 60);
 
-/// How many recent scenes the sidebar lists below the open ones.
-const RECENT: usize = 8;
+/// How many recent scenes fill an empty sidebar.
+const SEED: usize = 8;
 
 /// The main window, while it's open.
 struct Main(WindowHandle<Shell>);
@@ -87,7 +87,6 @@ pub struct Shell {
     sidebar_drag: Option<(Pixels, f32)>,
     /// The content size to restore, last seen outside full screen.
     size: Option<[f32; 2]>,
-    recent: Vec<(PathBuf, u64)>,
     focus: FocusHandle,
     /// Why the last open or new scene failed.
     error: Option<String>,
@@ -126,8 +125,9 @@ pub fn main_window(restore: bool, cx: &mut App) -> Result<WindowHandle<Shell>> {
     )?;
     cx.set_global(Main(handle));
     handle.update(cx, |shell, window, cx| {
-        if restore && let Some(i) = current.and_then(|c| shell.index(&c)) {
-            shell.select(i, window, cx);
+        let shown = current.and_then(|c| shell.index(&c)).unwrap_or(0);
+        if restore && shown < shell.slots.len() {
+            shell.select(shown, window, cx);
         } else {
             window.focus(&shell.focus, cx);
         }
@@ -171,22 +171,26 @@ impl Shell {
         });
         #[cfg(debug_assertions)]
         crate::webview::float_window(window);
-        let mut shell = Shell {
-            slots: app.open.into_iter().map(Slot::new).collect(),
+        // A sidebar that has never listed anything starts with the scenes
+        // opened most recently.
+        let open = if app.open.is_empty() {
+            Store::recent(cx, SEED).into_iter().map(|(p, _)| p).collect()
+        } else {
+            app.open
+        };
+        Shell {
+            slots: open.into_iter().map(Slot::new).collect(),
             current: None,
             sidebar: app.sidebar,
             sidebar_w: app.sidebar_width,
             sidebar_drag: None,
             size: app.window,
-            recent: vec![],
             focus: cx.focus_handle(),
             error: None,
             title: String::new(),
             _subscriptions: subscriptions,
             _sweep: sweep,
-        };
-        shell.refresh_recent(cx);
-        shell
+        }
     }
 
     fn index(&self, scene: &Path) -> Option<usize> {
@@ -206,8 +210,11 @@ impl Shell {
         let i = match self.index(&served.scene) {
             Some(i) => i,
             None => {
-                self.slots.push(Slot::new(served.scene.clone()));
-                self.slots.len() - 1
+                // New scenes go on top; picking one never reorders the list,
+                // so ⌘1–⌘9 keep pointing at the same scenes.
+                self.slots.insert(0, Slot::new(served.scene.clone()));
+                self.current = self.current.map(|c| c + 1);
+                0
             }
         };
         let note = match self.slots[i].view.clone() {
@@ -215,8 +222,7 @@ impl Shell {
             None => {
                 let note = Self::apply_chat(&served, chat, cx)?;
                 if let Err(e) = self.load(i, served, window, cx) {
-                    self.slots.remove(i);
-                    self.current = self.current.filter(|c| *c < self.slots.len());
+                    self.close(i, window, cx);
                     return Err(e);
                 }
                 note
@@ -224,7 +230,6 @@ impl Shell {
         };
         self.error = None;
         self.select(i, window, cx);
-        self.refresh_recent(cx);
         Ok(note)
     }
 
@@ -338,8 +343,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// Removes the `i`th scene from the sidebar, stopping its agent, and
-    /// shows a neighbour.
+    /// Removes the `i`th scene from the sidebar, stopping its agent; the
+    /// scene shown moves to a neighbour if it was this one.
     fn close(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if i >= self.slots.len() {
             return;
@@ -361,7 +366,6 @@ impl Shell {
             Some(c) if c > i => self.current = Some(c - 1),
             _ => {}
         }
-        self.refresh_recent(cx);
         self.save(cx);
         cx.notify();
     }
@@ -402,14 +406,6 @@ impl Shell {
                 current: self.current.map(|i| self.slots[i].scene.clone()),
             },
         );
-    }
-
-    fn refresh_recent(&mut self, cx: &App) {
-        self.recent = Store::recent(cx, RECENT + self.slots.len())
-            .into_iter()
-            .filter(|(p, _)| self.index(p).is_none())
-            .take(RECENT)
-            .collect();
     }
 
     fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -524,25 +520,9 @@ impl Shell {
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .when(self.current.is_some(), |d| d.child(sidebar_toggle(t)));
 
-        let mut list = div().flex().flex_col().px(px(8.)).pb(px(8.));
-        if !self.slots.is_empty() {
-            list = list.child(section("Open", t));
-            for (i, slot) in self.slots.iter().enumerate() {
-                list = list.child(self.render_slot(i, slot, t, cx));
-            }
-        }
-        if !self.recent.is_empty() {
-            list = list.child(section("Recent", t));
-            for (i, (path, _)) in self.recent.iter().enumerate() {
-                let p = path.clone();
-                list = list.child(
-                    row(("recent", i), t)
-                        .child(label(path, t.tx2, t))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.open_path(&p, window, cx)
-                        })),
-                );
-            }
+        let mut list = div().flex().flex_col().gap(px(1.)).px(px(8.)).pt(px(4.)).pb(px(8.));
+        for (i, slot) in self.slots.iter().enumerate() {
+            list = list.child(self.render_slot(i, slot, t, cx));
         }
 
         let footer = div()
@@ -603,20 +583,21 @@ impl Shell {
             _ if slot.error.is_some() => Some(dot(t.err)),
             _ => None,
         };
-        let tip = match (status, slot.unseen, &slot.error) {
-            (Some(SceneStatus::Working), ..) => Some("The agent is working".to_string()),
-            (Some(SceneStatus::Failed), ..) => Some("The scene failed to load".into()),
-            (Some(SceneStatus::Rendering), ..) => Some("Rendering".into()),
-            (_, true, _) => Some("The agent finished while you were away".into()),
-            (_, _, Some(e)) => Some(e.clone()),
+        // Said in the row's second line: the scene's web view covers
+        // anything drawn past the sidebar, tooltips included.
+        let note = match (status, slot.unseen, slot.error.is_some()) {
+            (Some(SceneStatus::Working), ..) => Some(("Agent working…", t.agent)),
+            (Some(SceneStatus::Failed), ..) => Some(("Load failed", t.err)),
+            (Some(SceneStatus::Rendering), ..) => Some(("Rendering…", t.tx2)),
+            (_, true, _) => Some(("Agent finished", t.accent)),
+            (_, _, true) => Some(("Couldn't open", t.err)),
             _ => None,
         };
         let group = format!("slot{i}");
-        let fg = if slot.view.is_some() || selected { t.tx } else { t.tx2 };
         row(("slot", i), t)
             .group(group.clone())
             .when(selected, |d| d.bg(t.raise2))
-            .child(label(&slot.scene, fg, t))
+            .child(label(&slot.scene, note, t))
             .child(
                 div()
                     .relative()
@@ -642,7 +623,6 @@ impl Shell {
                             .invisible()
                             .group_hover(group, |s| s.visible())
                             .hover(|s| s.bg(t.line2))
-                            .tooltip(ui::tip("Close the scene  ⌘W"))
                             .child(ui::icon("x", 10., t.tx2))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
@@ -650,7 +630,6 @@ impl Shell {
                             })),
                     ),
             )
-            .when_some(tip, |d, tip| d.tooltip(ui::tip(tip)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.select(i, window, cx)))
     }
 
@@ -830,17 +809,6 @@ impl Shell {
     }
 }
 
-fn section(title: &'static str, t: &Theme) -> impl IntoElement {
-    div()
-        .mt(px(10.))
-        .mb(px(4.))
-        .px(px(8.))
-        .text_size(text::micro())
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(t.tx3)
-        .child(title.to_uppercase())
-}
-
 fn row(id: impl Into<gpui::ElementId>, t: &Theme) -> gpui::Stateful<gpui::Div> {
     let hover = t.raise;
     div()
@@ -856,8 +824,12 @@ fn row(id: impl Into<gpui::ElementId>, t: &Theme) -> gpui::Stateful<gpui::Div> {
         .hover(move |s| s.bg(hover))
 }
 
-/// A scene's name over where it is.
-fn label(path: &Path, fg: gpui::Hsla, t: &Theme) -> impl IntoElement {
+/// A scene's name over where it is, or over `note` in its colour.
+fn label(path: &Path, note: Option<(&str, gpui::Hsla)>, t: &Theme) -> impl IntoElement {
+    let (second, color) = match note {
+        Some((text, color)) => (text.to_string(), color),
+        None => (place(path), t.tx3),
+    };
     div()
         .flex()
         .flex_col()
@@ -866,7 +838,6 @@ fn label(path: &Path, fg: gpui::Hsla, t: &Theme) -> impl IntoElement {
         .child(
             div()
                 .truncate()
-                .text_color(fg)
                 .font_weight(FontWeight::MEDIUM)
                 .child(name(path)),
         )
@@ -874,8 +845,8 @@ fn label(path: &Path, fg: gpui::Hsla, t: &Theme) -> impl IntoElement {
             div()
                 .truncate()
                 .text_size(text::micro())
-                .text_color(t.tx3)
-                .child(place(path)),
+                .text_color(color)
+                .child(second),
         )
 }
 

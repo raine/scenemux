@@ -84,21 +84,24 @@ app mock. The rendering commands take `--root` to serve another directory.
 ## Player
 
 `scenemux open [scene]` shows the scene in the app's window, starting the
-app if it isn't running. A sidebar lists the open scenes, with recent ones
-below them; ⌘1 to ⌘9 or ⌃Tab switch between them, ⌘W closes one and ⌃⌘S
-hides the sidebar. Opening the app from Finder or the Dock, or `scenemux
-open` from a folder with no scene, brings the window back as it was. With no
-scene open, drop one on the window, choose one (⌘O), or start a new one from
-the `scenemux init` template (⌘N).
+app if it isn't running. A sidebar lists your scenes, the newest on top, in
+an order that switching doesn't change; ⌘1 to ⌘9 or ⌃Tab switch between
+them, and ⌃⌘S hides the sidebar. A row's × or ⌘W removes the scene from the
+sidebar and stops its agent; opening it again brings it back with its chat.
+Opening the app from Finder or the Dock, or `scenemux open` from a folder
+with no scene, brings the window back as it was. With no scene listed, drop
+one on the window, choose one (⌘O), or start a new one from the `scenemux
+init` template (⌘N).
 
-A scene keeps playing its part while another is shown: its agent works on,
-and it reloads when its files change, with a dot in the sidebar while the
-agent works and after it finishes. A scene left hidden for 15 minutes with
+A scene keeps going while another is shown: its agent works on and it
+reloads when its files change. The row's second line says when the agent is
+working, has finished while the scene was hidden, or the scene failed to
+load. A scene left hidden for 15 minutes with
 no agent turn or render running is unloaded until it's picked again; its
-chat resumes where it was. Closing a scene stops its agent.
+chat resumes where it was.
 
-The app keeps each scene's time, speed, loop, notes and chat, and the open
-scenes, in `~/Library/Application Support/scenemux/`.
+The app keeps each scene's time, speed, loop, notes and chat, and the
+sidebar's scenes, in `~/Library/Application Support/scenemux/`.
 
 - Space plays, ←/→ step a frame (⇧: a second), [ and ] jump between segments,
   L loops the current one (or double-click it on the timeline), and , and .

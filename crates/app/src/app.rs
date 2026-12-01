@@ -252,7 +252,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Reload Scene", ReloadScene),
             MenuItem::action("Render…", RenderScene),
-            MenuItem::action("Close Scene", CloseScene),
+            MenuItem::action("Remove Scene from Sidebar", CloseScene),
         ]),
         Menu::new("View").items([
             MenuItem::action("Show / Hide Sidebar", ToggleSidebar),
