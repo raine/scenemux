@@ -218,3 +218,8 @@ pub fn float_shadow(t: &Theme) -> Vec<gpui::BoxShadow> {
         inset: false,
     }]
 }
+
+/// Digits of one width, so changing numbers don't shift what's beside them.
+pub fn tabular_digits() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}

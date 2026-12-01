@@ -47,7 +47,6 @@ pub struct Theme {
     pub add: Hsla,
     pub del: Hsla,
     pub seg_cur: Hsla,
-    pub seg_cur_line: Hsla,
     pub seg_rest: Hsla,
     /// Ring around the scene frame when idle.
     pub frame_ring: Hsla,
@@ -98,7 +97,6 @@ impl Theme {
             add: c(0x57c98f),
             del: c(0xff7d72),
             seg_cur: c(0x3a3d45),
-            seg_cur_line: c(0x4b4f59),
             seg_rest: c(0x25272c),
             frame_ring: c(0x3a3d45),
             shadow: ca(0x000000, 0.55),
@@ -138,7 +136,6 @@ impl Theme {
             add: c(0x1f8f5b),
             del: c(0xcf3a2d),
             seg_cur: c(0xffffff),
-            seg_cur_line: c(0xc6c8cf),
             seg_rest: c(0xf3f3f1),
             frame_ring: c(0xc6c8cf),
             shadow: ca(0x000000, 0.18),

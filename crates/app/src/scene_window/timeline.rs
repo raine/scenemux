@@ -6,7 +6,7 @@ use gpui::{
     relative,
 };
 
-use super::transport::tc;
+use super::transport::{tc, text_w};
 use super::*;
 use crate::theme::{Theme, text};
 
@@ -251,22 +251,29 @@ impl SceneWindow {
         let dur = m.duration.max(0.001);
         let current = self.segment_at(now).map(|s| s.id.clone());
         let looped_id = self.looped_segment().map(|s| s.id.clone());
+        // One track split by hairlines; the current and looped segments
+        // are filled rather than boxed.
         let mut row = div()
             .absolute()
             .left_0()
             .right_0()
             .top(px(SEGS_TOP))
-            .h(px(SEGS_H));
-        for s in &m.segments {
+            .h(px(SEGS_H))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.line)
+            .bg(t.seg_rest)
+            .overflow_hidden();
+        for (i, s) in m.segments.iter().enumerate() {
             let looped = looped_id.as_deref() == Some(s.id.as_str());
             let here = current.as_ref() == Some(&s.id);
-            let w = (s.end - s.start) / dur * width - 2.0;
-            let (bg, line, fg) = if looped {
-                (t.accent_bg, t.accent, t.tx)
+            let w = (s.end - s.start) / dur * width;
+            let (bg, fg) = if looped {
+                (Some(t.accent_bg), t.tx)
             } else if here {
-                (t.seg_cur, t.seg_cur_line, t.tx)
+                (Some(t.seg_cur), t.tx)
             } else {
-                (t.seg_rest, if t.dark { t.line2 } else { t.line }, t.tx2)
+                (None, t.tx2)
             };
             let d = seg_duration(s.end - s.start);
             row = row.child(
@@ -274,12 +281,10 @@ impl SceneWindow {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px((s.start / dur * width) as f32 + 1.))
+                    .left(px((s.start / dur * width) as f32))
                     .w(px(w.max(1.0) as f32))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(line)
-                    .bg(bg)
+                    .when(i > 0, |d| d.border_l_1().border_color(t.line))
+                    .when_some(bg, |d, bg| d.bg(bg))
                     .overflow_hidden()
                     .flex()
                     .items_center()
@@ -292,7 +297,9 @@ impl SceneWindow {
                     .when(here || looped, |d| d.font_weight(FontWeight::MEDIUM))
                     .when(w >= 34.0, |row| {
                         row.child(div().min_w_0().truncate().child(s.name().to_string()))
-                            .when(w >= 72.0, |row| {
+                            // The duration goes first when the name
+                            // would need cutting: padding, gap, name, time.
+                            .when(w as f32 >= 12.0 + 6.0 + text_w(s.name()) + text_w(&d) * 0.9, |row| {
                                 row.child(
                                     div()
                                         .flex_none()

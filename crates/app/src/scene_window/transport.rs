@@ -13,7 +13,7 @@ pub const TRANSPORT_H: f32 = 44.0;
 pub use crate::notes::tc;
 
 /// About how wide a run of 12 px UI text is.
-fn text_w(s: &str) -> f32 {
+pub(super) fn text_w(s: &str) -> f32 {
     s.chars().count() as f32 * 6.6
 }
 
@@ -110,16 +110,29 @@ impl SceneWindow {
                     .text_color(t.tx3)
                     .child(format!("/ {}", tc(dur))),
             )
-            .child(
+            .child({
+                // Tabular digits, in a box as wide as the last frame's
+                // number, so what follows stays put while the frame counts.
+                let last = (dur * fps).round().max(0.0) as i64;
+                let widest = format!("f {}", "0".repeat(last.to_string().len()));
                 div()
                     .flex_none()
+                    .relative()
                     .pl(px(9.))
                     .border_l_1()
                     .border_color(t.line)
                     .text_size(text::control())
-                    .text_color(t.tx2)
-                    .child(format!("f {}", (now * fps).round() as i64)),
-            )
+                    .font_features(ui::tabular_digits())
+                    .child(div().text_color(gpui::transparent_black()).child(widest))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(9.))
+                            .top_0()
+                            .text_color(t.tx2)
+                            .child(format!("f {}", (now * fps).round() as i64)),
+                    )
+            })
             .when(level < 3, |d| {
                 d.children(seg.map(|s| {
                     div()
