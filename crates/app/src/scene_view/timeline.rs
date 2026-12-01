@@ -16,12 +16,14 @@ pub const TIMELINE_BARE_H: f32 = 36.0;
 const RULER_H: f32 = 18.0;
 const SEGS_TOP: f32 = 21.0;
 const SEGS_H: f32 = 30.0;
+/// The space between neighbouring segment blocks.
+const SEG_GAP: f64 = 3.0;
 
 /// The labelled and the minor tick step for a scale in px per second.
 fn tick_steps(pps: f64) -> (f64, f64) {
     let major = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0]
         .into_iter()
-        .find(|x| x * pps >= 60.0)
+        .find(|x| x * pps >= 100.0)
         .unwrap_or(600.0);
     let minor = match major as i64 {
         1 => 0.5,
@@ -36,10 +38,12 @@ fn tick_steps(pps: f64) -> (f64, f64) {
     (major, if minor * pps < 5.0 { major } else { minor })
 }
 
-/// `0:12`, or `1:05:00` past an hour.
+/// `12s` under a minute, then `1:05`, or `1:05:00` past an hour.
 fn ruler_label(s: f64) -> String {
     let s = s.round() as i64;
-    if s >= 3600 {
+    if s < 60 {
+        format!("{s}s")
+    } else if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
         format!("{}:{:02}", s / 60, s % 60)
@@ -160,7 +164,7 @@ impl SceneView {
                     .top(px(if is_major { 8. } else { 12. }))
                     .w(px(1.))
                     .h(px(if is_major { 9. } else { 5. }))
-                    .bg(t.tx3)
+                    .bg(if is_major { t.tx3 } else { t.tx3.opacity(0.45) })
                     .children(label.map(|l| {
                         div()
                             .absolute()
@@ -208,7 +212,22 @@ impl SceneView {
             );
         }
 
-        // Playhead.
+        // Playhead: a 2 px line and its cap, each in a 1 px ring of the
+        // panel's contrast colour so it shows on any segment fill.
+        let ring = if t.dark {
+            gpui::black().opacity(0.55)
+        } else {
+            gpui::white().opacity(0.85)
+        };
+        // A bar centred on the playhead: `w` wide, `top` to `bottom` px
+        // from the timeline's edges, or `h` tall when given.
+        let bar = |w: f32, top: f32, h: Option<f32>, c| {
+            let d = div().absolute().top(px(top)).left(px(-w / 2.)).w(px(w)).bg(c);
+            match h {
+                Some(h) => d.h(px(h)),
+                None => d.bottom_0(),
+            }
+        };
         let tl = tl.when(self.meta.is_some(), |tl| {
             tl.child(
                 div()
@@ -216,19 +235,10 @@ impl SceneView {
                     .top_0()
                     .bottom_0()
                     .left(frac(now))
-                    .w(px(1.))
-                    .bg(t.tx)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(px(-5.))
-                            .w(px(11.))
-                            .h(px(9.))
-                            .rounded_t(px(2.))
-                            .rounded_b(px(5.))
-                            .bg(t.tx),
-                    ),
+                    .child(bar(4., -1., None, ring))
+                    .child(bar(2., 0., None, t.tx))
+                    .child(bar(14., -1., Some(12.), ring).rounded_t(px(3.)).rounded_b(px(6.)))
+                    .child(bar(12., 0., Some(10.), t.tx).rounded_t(px(2.)).rounded_b(px(5.))),
             )
         });
         div()
@@ -251,40 +261,39 @@ impl SceneView {
         let dur = m.duration.max(0.001);
         let current = self.segment_at(now).map(|s| s.id.clone());
         let looped_id = self.looped_segment().map(|s| s.id.clone());
-        // One track split by hairlines; the current and looped segments
-        // are filled rather than boxed.
+        // Each segment is its own block, a few px apart; the current and
+        // looped ones are filled brighter.
         let mut row = div()
             .absolute()
             .left_0()
             .right_0()
             .top(px(SEGS_TOP))
-            .h(px(SEGS_H))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(t.line)
-            .bg(t.seg_rest)
-            .overflow_hidden();
+            .h(px(SEGS_H));
         for (i, s) in m.segments.iter().enumerate() {
             let looped = looped_id.as_deref() == Some(s.id.as_str());
             let here = current.as_ref() == Some(&s.id);
-            let w = (s.end - s.start) / dur * width;
-            let (bg, fg) = if looped {
-                (Some(t.accent_bg), t.tx)
+            let w = (s.end - s.start) / dur * width - SEG_GAP;
+            let (bg, border, fg) = if looped {
+                (t.accent_bg, t.accent, t.tx)
             } else if here {
-                (Some(t.seg_cur), t.tx)
+                (t.seg_cur, t.line2, t.tx)
             } else {
-                (None, t.tx2)
+                (t.seg_rest, t.line, t.tx2)
             };
             let d = seg_duration(s.end - s.start);
             row = row.child(
                 div()
+                    .id(("segment", i))
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px((s.start / dur * width) as f32))
+                    .left(px((s.start / dur * width + SEG_GAP / 2.) as f32))
                     .w(px(w.max(1.0) as f32))
-                    .when(i > 0, |d| d.border_l_1().border_color(t.line))
-                    .when_some(bg, |d, bg| d.bg(bg))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(bg)
+                    .when(!here && !looped, |d| d.hover(|d| d.bg(t.raise2)))
                     .overflow_hidden()
                     .flex()
                     .items_center()
