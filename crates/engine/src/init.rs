@@ -6,13 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 
 /// The template's files, embedded in the binary.
-pub const TEMPLATE: [(&str, &str); 3] = [
+pub const TEMPLATE: [(&str, &str); 2] = [
     (".gitignore", include_str!("../../../template/.gitignore")),
     ("scene.html", include_str!("../../../template/scene.html")),
-    (
-        "storyboard.md",
-        include_str!("../../../template/storyboard.md"),
-    ),
 ];
 
 /// Writes the template into `dir`, keeping any of its files already there,
@@ -64,20 +60,16 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("my-video");
         std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("storyboard.md"), "mine").unwrap();
+        std::fs::write(dir.join(".gitignore"), "mine").unwrap();
         let paths = init(&dir).unwrap();
         assert_eq!(paths, TEMPLATE.map(|(n, _)| dir.join(n)).to_vec());
         assert_eq!(
-            std::fs::read_to_string(dir.join("storyboard.md")).unwrap(),
+            std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
             "mine"
         );
         assert_eq!(
             std::fs::read_to_string(dir.join("scene.html")).unwrap(),
             TEMPLATE[1].1
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
-            "out/\n"
         );
         let err = init(&dir).unwrap_err().to_string();
         assert!(err.ends_with("scene.html already exists"), "{err}");

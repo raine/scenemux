@@ -4,7 +4,7 @@ A video is one HTML file, `scene.html`, that draws any moment on request.
 scenemux plays it, renders it, and packs it into a single file.
 
 ```
-scenemux init [dir]                  scene.html, storyboard.md, .gitignore from the template
+scenemux init [dir]                  scene.html and .gitignore from the template
 scenemux open [scene.html]           the scene in the desktop app, with a chat that continues this session
 scenemux stills scene.html 1 4.5     out/still-<t>.png
 scenemux shot scene.html 4.5 out/x.png [x y w h]
@@ -16,7 +16,7 @@ Run `scenemux --help` for every flag. Rendering uses macOS WebKit and
 ffmpeg.
 
 Keep video work in the project's agent docs location (for example
-`history/YYYY-MM-DD-<name>-video/`): `scene.html`, `assets/`, `storyboard.md`.
+`history/YYYY-MM-DD-<name>-video/`): `scene.html`, `assets/`.
 Output goes to `out/` beside the scene.
 
 ## The scene contract
@@ -69,20 +69,18 @@ The scene is a 1920×1080 page that defines:
 
 ## Workflow
 
-1. Write `storyboard.md`: beats with times, camera, captions. For a bigger
-   video, get a second opinion on the story before building.
-2. Build the scene beat by beat. Check each with `scenemux stills` and read
+1. Build the scene beat by beat. Check each with `scenemux stills` and read
    the PNGs; look at transitions mid-move, not only the holds.
-3. Open the scene for the user with `scenemux open`. They scrub, loop
+2. Open the scene for the user with `scenemux open`. They scrub, loop
    segments (double-click a timeline block), and annotate. The player is the review
    surface: while the user is reviewing, check your changes with stills and
    do not render the video.
-4. Render only when the user says the draft is ready or asks for the MP4.
+3. Render only when the user says the draft is ready or asks for the MP4.
    A full render takes minutes. A short clip (`--start --frames`) is for
    the user to judge motion when the player cannot keep up in real time;
    you cannot see motion in a clip, so do not render one to check your
    own work.
-5. For a website, ship the MP4; `scenemux build` gives a single HTML file
+4. For a website, ship the MP4; `scenemux build` gives a single HTML file
    for review without a server.
 
 ## Annotations from the user

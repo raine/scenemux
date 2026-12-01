@@ -51,7 +51,7 @@ enum Cmd {
     },
     /// Start a scene from the template
     Init {
-        /// Directory to put scene.html, storyboard.md and .gitignore in
+        /// Directory to put scene.html and .gitignore in
         dir: Option<PathBuf>,
     },
     /// Frames as out/still-<t>.png
