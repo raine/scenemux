@@ -31,12 +31,33 @@ pub(super) enum Span {
     Range,
 }
 
+/// A video's frame size. Frames are captured at 3840×2160 and scaled down
+/// to the width.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Size {
+    P720,
+    #[default]
+    P1080,
+    K4,
+}
+
+impl Size {
+    fn width(self) -> u32 {
+        match self {
+            Size::P720 => 1280,
+            Size::P1080 => 1920,
+            Size::K4 => 3840,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Settings {
     pub kind: Kind,
     pub span: Span,
     /// 30 fps instead of the scene's rate.
     pub half_rate: bool,
+    pub size: Size,
 }
 
 pub(super) struct Job {
@@ -166,6 +187,9 @@ impl SceneView {
                 }
                 if self.render.half_rate {
                     args.extend(["--fps".into(), "30".into()]);
+                }
+                if self.render.size != Size::default() {
+                    args.extend(["--width".into(), self.render.size.width().to_string()]);
                 }
                 args
             }
@@ -421,7 +445,17 @@ impl SceneView {
                             !s.half_rate,
                             Box::new(|w| w.render.half_rate = false),
                         ),
-                    ]));
+                    ]))
+                    .child(label("Size"))
+                    .child(seg_ctrl(
+                        [(Size::P720, "720p"), (Size::P1080, "1080p"), (Size::K4, "4K")]
+                            .into_iter()
+                            .map(|(size, name)| {
+                                let act: Box<dyn Fn(&mut SceneView)> = Box::new(move |w| w.render.size = size);
+                                (SharedString::from(format!("rz-{}", size.width())), name.to_string(), s.size == size, act)
+                            })
+                            .collect(),
+                    ));
             }
             Kind::Still => {
                 body = body.child(label("Frame")).child(

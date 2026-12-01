@@ -131,7 +131,7 @@ sidebar's scenes, in `~/Library/Application Support/scenemux/`.
   `$TMPDIR/scenemux/annotations/`.
 - **Render:** ⌘E renders the scene the way the CLI does: an MP4 of the
   whole scene, the current segment or the looped range, at the scene's rate
-  or 30 fps; a PNG of the current frame; or the single-file HTML build. It
+  or 30 fps, in 720p, 1080p or 4K; a PNG of the current frame; or the single-file HTML build. It
   writes to the scene's `out/` and shows its progress in the title bar.
   Rendering waits while the scene's latest version fails to load.
 - **Shortcuts:** ? lists the keyboard shortcuts. ⌘L focuses the chat, ⌘.
