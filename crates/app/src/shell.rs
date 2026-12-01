@@ -726,7 +726,10 @@ impl Shell {
                             .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.new_scene(&NewScene, w, cx))),
                     ),
             );
+        // Only the empty state takes the keyboard: a click in the sidebar
+        // leaves it with the scene shown.
         div()
+            .track_focus(&self.focus)
             .flex_1()
             .min_w_0()
             .h_full()
@@ -885,7 +888,6 @@ impl Render for Shell {
         div()
             .id("shell")
             .key_context("Shell")
-            .track_focus(&self.focus)
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::new_scene))
             .on_action(cx.listener(|this, _: &CloseScene, window, cx| match this.current {
