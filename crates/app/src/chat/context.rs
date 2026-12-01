@@ -27,7 +27,7 @@ pub fn instructions(scene: &Path, root: &Path) -> String {
          user is already watching.\n\
          - To see a frame, call the `frame` tool with `t` in seconds, and a `region` \
          {{x, y, w, h}} of the 1920×1080 frame to look closely. It renders the files as they \
-         are now, exactly as the video will, and moves the user's player to that time. Prefer \
+         are now, exactly as the video will. The user's player stays where it is. Prefer \
          it to `scenemux stills` and `scenemux shot`.\n\
          - Errors the scene raises after your edits come to you on their own, with your tool \
          results and when you finish. Fix them; you don't need to look for them.\n\

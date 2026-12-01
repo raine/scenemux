@@ -108,9 +108,9 @@ chat works on the open scene:
 
 - The app is already playing the scene and reloads it when files change. Do
   not run `scenemux open` or open a browser.
-- The `frame` tool renders the frame at `t`, or a region of it at 2x, and
-  moves the user's player there. Use it instead of `scenemux stills` to look
-  at your work.
+- The `frame` tool renders the frame at `t`, or a region of it at 2x. The
+  user's player stays where it is; the chat lets them jump to that frame. Use
+  it instead of `scenemux stills` to look at your work.
 - Errors from the scene (exceptions, failed loads) arrive on their own after
   an edit, or before the turn ends. Fix them; there is no need to check for
   them.
