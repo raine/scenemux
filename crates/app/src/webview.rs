@@ -132,6 +132,21 @@ fn gpui_view(window: &gpui::Window) -> Option<Retained<NSView>> {
     unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }
 }
 
+/// Gives the keyboard to GPUI's view if anything else in the window has it.
+/// AppKit only moves first responder to a view that accepts it on a click,
+/// and GPUI's view doesn't, so once a page has the keyboard a click on GPUI
+/// content wouldn't take it back.
+pub fn reclaim_keyboard(window: &gpui::Window) {
+    let Some(view) = gpui_view(window) else { return };
+    let Some(w) = view.window() else { return };
+    let ours = w
+        .firstResponder()
+        .is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast::<NSView>(), Retained::as_ptr(&view)));
+    if !ours {
+        w.makeFirstResponder(Some(&view));
+    }
+}
+
 impl WebView {
     /// Adds a webview loading `url` to the window; the page's messages (and
     /// [`CRASHED`]) go to `tx`. `user_script` runs at document start in
@@ -252,6 +267,9 @@ impl WebView {
 
 impl Drop for WebView {
     fn drop(&mut self) {
+        // A view leaving the window with the keyboard would leave it with
+        // the window itself, out of GPUI's reach.
+        self.blur();
         unsafe {
             self.view.stopLoading();
         }

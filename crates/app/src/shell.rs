@@ -368,6 +368,7 @@ impl Shell {
             }
             None => window.focus(&self.focus, cx),
         }
+        crate::webview::reclaim_keyboard(window);
         self.save(cx);
         cx.notify();
     }
@@ -1065,6 +1066,9 @@ impl Render for Shell {
         div()
             .id("shell")
             .key_context("Shell")
+            // A click that reaches GPUI takes the keyboard back from a page
+            // that had it; clicks on a page's note card go to the page.
+            .capture_any_mouse_down(|_, window, _| crate::webview::reclaim_keyboard(window))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::new_scene))
             .on_action(cx.listener(|this, _: &ArchiveScene, window, cx| match this.current {
