@@ -224,7 +224,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-.", StopAgent, Some("Player")),
         KeyBinding::new("shift-cmd-n", NewChat, Some("Player")),
         KeyBinding::new("cmd-enter", StartRender, Some("Player")),
-        KeyBinding::new("cmd-w", CloseScene, None),
+        KeyBinding::new("cmd-w", ArchiveScene, None),
         KeyBinding::new("cmd-n", NewScene, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
@@ -252,7 +252,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Reload Scene", ReloadScene),
             MenuItem::action("Render…", RenderScene),
-            MenuItem::action("Remove Scene from Sidebar", CloseScene),
+            MenuItem::action("Archive Scene", ArchiveScene),
         ]),
         Menu::new("View").items([
             MenuItem::action("Show / Hide Sidebar", ToggleSidebar),

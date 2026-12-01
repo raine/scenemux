@@ -43,7 +43,7 @@ pub const SECTIONS: &[(&str, &[(&str, &[&str])])] = &[
         &[
             ("Show scene 1–9", &["⌘1", "…", "⌘9"]),
             ("Next / previous scene", &["⌃Tab", "⌃⇧Tab"]),
-            ("Remove scene from the sidebar", &["⌘W"]),
+            ("Archive scene", &["⌘W"]),
             ("New / open scene", &["⌘N", "⌘O"]),
             ("Hide / show sidebar", &["⌃⌘S"]),
         ],

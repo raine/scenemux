@@ -43,6 +43,7 @@ const ICONS: &[(&str, &str)] = &[
     ("file", "M4 2.5h5l3 3v8H4zM9 2.5v3h3"),
     ("trash", "M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.5 8.5h6l.5-8.5"),
     ("sidebarL", "M2.5 3.5h11v9h-11zM6 3.5v9"),
+    ("archive", "M2.5 3.5h11v3h-11zM3.5 6.5v6h9v-6M6.5 9h3"),
     ("plus", "M8 3.5v9M3.5 8h9"),
     ("folder", "M2.5 4.5a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"),
     ("film", "M2.5 3.5h11v9h-11zM5.5 3.5v9M10.5 3.5v9M2.5 8h3M10.5 8h3"),

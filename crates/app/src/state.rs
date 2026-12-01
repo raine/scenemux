@@ -111,6 +111,8 @@ pub struct AppState {
     pub sidebar_width: f32,
     /// The scenes listed as open, in the sidebar's order.
     pub open: Vec<PathBuf>,
+    /// Scenes archived from the sidebar, the most recently archived first.
+    pub archived: Vec<PathBuf>,
     /// The scene shown.
     pub current: Option<PathBuf>,
 }
@@ -122,6 +124,7 @@ impl Default for AppState {
             sidebar: true,
             sidebar_width: SIDEBAR_WIDTH.1,
             open: vec![],
+            archived: vec![],
             current: None,
         }
     }
@@ -142,6 +145,7 @@ impl AppState {
             SIDEBAR_WIDTH.1
         };
         self.open.retain(|p| p.is_file());
+        self.archived.retain(|p| p.is_file());
         if self.current.as_ref().is_some_and(|c| !self.open.contains(c)) {
             self.current = None;
         }
@@ -343,6 +347,7 @@ mod tests {
             sidebar: false,
             sidebar_width: 9000.0,
             open: vec![gone.clone(), a.clone()],
+            archived: vec![gone.clone()],
             current: Some(gone),
         }));
         save(dir.path(), &p.to_json()).unwrap();
@@ -352,6 +357,7 @@ mod tests {
         assert_eq!(app.sidebar_width, SIDEBAR_WIDTH.2);
         assert_eq!(app.open, vec![a]);
         assert_eq!(app.current, None);
+        assert!(app.archived.is_empty());
     }
 
     #[test]

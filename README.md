@@ -86,8 +86,10 @@ app mock. The rendering commands take `--root` to serve another directory.
 `scenemux open [scene]` shows the scene in the app's window, starting the
 app if it isn't running. A sidebar lists your scenes, the newest on top, in
 an order that switching doesn't change; ⌘1 to ⌘9 or ⌃Tab switch between
-them, and ⌃⌘S hides the sidebar. A row's × or ⌘W removes the scene from the
-sidebar and stops its agent; opening it again brings it back with its chat.
+them, and ⌃⌘S hides the sidebar. A row's archive button or ⌘W moves the
+scene to the Archived section at the bottom of the sidebar and stops its
+agent; nothing on disk changes. Undo in the toast that follows, picking it in
+Archived, or opening it again brings it back with its chat.
 Opening the app from Finder or the Dock, or `scenemux open` from a folder
 with no scene, brings the window back as it was. With no scene listed, drop
 one on the window, choose one (⌘O), or start a new one from the `scenemux

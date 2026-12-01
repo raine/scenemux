@@ -27,7 +27,7 @@ use crate::ui;
 
 actions!(
     shell,
-    [ToggleSidebar, CloseScene, NextScene, PrevScene, NewScene, ToggleFullScreen]
+    [ToggleSidebar, ArchiveScene, NextScene, PrevScene, NewScene, ToggleFullScreen]
 );
 
 /// Shows the sidebar's `n`th open scene.
@@ -40,6 +40,21 @@ pub const UNLOAD_AFTER: Duration = Duration::from_secs(15 * 60);
 
 /// How many recent scenes fill an empty sidebar.
 const SEED: usize = 8;
+
+/// How many archived scenes the app remembers.
+const ARCHIVED_KEPT: usize = 50;
+
+/// How long the toast offering Undo stays up.
+const TOAST_FOR: Duration = Duration::from_secs(5);
+
+/// The toast after a scene is archived, offering to undo it.
+struct Toast {
+    scene: PathBuf,
+    /// Where the scene was in the list.
+    index: usize,
+    /// Hides the toast; dropped while the pointer is over it.
+    dismiss: Option<Task<()>>,
+}
 
 /// The main window, while it's open.
 struct Main(WindowHandle<Shell>);
@@ -92,6 +107,11 @@ pub struct Shell {
     error: Option<String>,
     /// The window title last set.
     title: String,
+    /// Scenes archived from the list, the most recently archived first.
+    archived: Vec<PathBuf>,
+    /// The Archived section lists its scenes.
+    archived_open: bool,
+    toast: Option<Toast>,
     _subscriptions: Vec<Subscription>,
     _sweep: Task<()>,
 }
@@ -174,7 +194,12 @@ impl Shell {
         // A sidebar that has never listed anything starts with the scenes
         // opened most recently.
         let open = if app.open.is_empty() {
-            Store::recent(cx, SEED).into_iter().map(|(p, _)| p).collect()
+            Store::recent(cx, SEED + app.archived.len())
+                .into_iter()
+                .map(|(p, _)| p)
+                .filter(|p| !app.archived.contains(p))
+                .take(SEED)
+                .collect()
         } else {
             app.open
         };
@@ -188,6 +213,9 @@ impl Shell {
             focus: cx.focus_handle(),
             error: None,
             title: String::new(),
+            archived: app.archived,
+            archived_open: false,
+            toast: None,
             _subscriptions: subscriptions,
             _sweep: sweep,
         }
@@ -207,6 +235,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<Option<String>> {
         let served = engine::scene::served(scene, None)?;
+        self.archived.retain(|p| *p != served.scene);
         let i = match self.index(&served.scene) {
             Some(i) => i,
             None => {
@@ -222,7 +251,7 @@ impl Shell {
             None => {
                 let note = Self::apply_chat(&served, chat, cx)?;
                 if let Err(e) = self.load(i, served, window, cx) {
-                    self.close(i, window, cx);
+                    self.remove(i, window, cx);
                     return Err(e);
                 }
                 note
@@ -343,9 +372,49 @@ impl Shell {
         cx.notify();
     }
 
-    /// Removes the `i`th scene from the sidebar, stopping its agent; the
-    /// scene shown moves to a neighbour if it was this one.
-    fn close(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Moves the `i`th scene to the Archived section, stopping its agent,
+    /// and offers to undo it.
+    fn archive(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scene) = self.slots.get(i).map(|s| s.scene.clone()) else {
+            return;
+        };
+        self.remove(i, window, cx);
+        self.archived.retain(|p| *p != scene);
+        self.archived.insert(0, scene.clone());
+        self.archived.truncate(ARCHIVED_KEPT);
+        self.toast = Some(Toast {
+            scene,
+            index: i,
+            dismiss: Some(self.dismiss_toast_later(cx)),
+        });
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Puts the scene the toast is about back where it was, and shows it.
+    fn undo_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(toast) = self.toast.take() else { return };
+        self.archived.retain(|p| *p != toast.scene);
+        let i = toast.index.min(self.slots.len());
+        self.slots.insert(i, Slot::new(toast.scene));
+        self.current = self.current.map(|c| if c >= i { c + 1 } else { c });
+        self.select(i, window, cx);
+    }
+
+    fn dismiss_toast_later(&self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_FOR).await;
+            this.update(cx, |this, cx| {
+                this.toast = None;
+                cx.notify();
+            })
+            .ok();
+        })
+    }
+
+    /// Takes the `i`th scene out of the list, stopping its agent; the scene
+    /// shown moves to a neighbour if it was this one.
+    fn remove(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if i >= self.slots.len() {
             return;
         }
@@ -403,6 +472,7 @@ impl Shell {
                 sidebar: self.sidebar,
                 sidebar_width: self.sidebar_w,
                 open: self.slots.iter().map(|s| s.scene.clone()).collect(),
+                archived: self.archived.clone(),
                 current: self.current.map(|i| self.slots[i].scene.clone()),
             },
         );
@@ -524,6 +594,11 @@ impl Shell {
         for (i, slot) in self.slots.iter().enumerate() {
             list = list.child(self.render_slot(i, slot, t, cx));
         }
+        let archived = if self.archived.is_empty() {
+            None
+        } else {
+            Some(self.render_archived(t, cx).into_any_element())
+        };
 
         let footer = div()
             .flex()
@@ -566,8 +641,14 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(list),
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    // Keeps the Archived section at the bottom of a short
+                    // list.
+                    .when_some(archived, |d, a| d.child(div().flex_1()).child(a)),
             )
+            .children(self.render_toast(t, cx))
             .child(footer)
             .child(self.render_resizer(t, cx))
     }
@@ -613,7 +694,7 @@ impl Shell {
                     }))
                     .child(
                         div()
-                            .id(("close", i))
+                            .id(("archive", i))
                             .absolute()
                             .inset_0()
                             .flex()
@@ -623,14 +704,110 @@ impl Shell {
                             .invisible()
                             .group_hover(group, |s| s.visible())
                             .hover(|s| s.bg(t.line2))
-                            .child(ui::icon("x", 10., t.tx2))
+                            .child(ui::icon("archive", 13., t.tx2))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.close(i, window, cx);
+                                this.archive(i, window, cx);
                             })),
                     ),
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.select(i, window, cx)))
+    }
+
+    /// The collapsible list of archived scenes; picking one restores it.
+    fn render_archived(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.archived_open;
+        let header = div()
+            .id("archived-header")
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .text_size(text::meta())
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.tx3)
+            .hover(|s| s.text_color(t.tx2))
+            .child(ui::icon(if open { "chevD" } else { "chevR" }, 11., t.tx3))
+            .child("Archived")
+            .child(div().text_color(t.tx3).child(self.archived.len().to_string()))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.archived_open = !this.archived_open;
+                cx.notify();
+            }));
+        let mut section = div().flex().flex_col().gap(px(1.)).px(px(8.)).pb(px(8.)).child(header);
+        if open {
+            for (i, path) in self.archived.iter().enumerate() {
+                let p = path.clone();
+                let group = format!("arch{i}");
+                section = section.child(
+                    row(("archived", i), t)
+                        .group(group.clone())
+                        .opacity(0.75)
+                        .child(label(path, None, t))
+                        .child(
+                            div()
+                                .flex_none()
+                                .invisible()
+                                .group_hover(group, |s| s.visible())
+                                .text_size(text::meta())
+                                .text_color(t.tx2)
+                                .child("Restore"),
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.open_path(&p, window, cx)
+                        })),
+                );
+            }
+        }
+        section
+    }
+
+    /// "Scene archived" with Undo, above the sidebar's buttons.
+    fn render_toast(&self, t: &Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.toast.as_ref()?;
+        Some(
+            div()
+                .id("toast")
+                .mx(px(8.))
+                .mb(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .py(px(4.))
+                .rounded(px(8.))
+                .bg(t.raise2)
+                .border_1()
+                .border_color(t.line2)
+                .shadow(ui::float_shadow(t))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    let dismiss = (!hovered).then(|| this.dismiss_toast_later(cx));
+                    if let Some(toast) = &mut this.toast {
+                        toast.dismiss = dismiss;
+                    }
+                }))
+                .child(ui::icon("archive", 13., t.tx2))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::control())
+                        .child("Scene archived"),
+                )
+                .child(
+                    ui::ghost("undo", t)
+                        .h(px(24.))
+                        .text_color(t.accent)
+                        .child("Undo")
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.undo_archive(window, cx)
+                        })),
+                ),
+        )
     }
 
     fn render_resizer(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -890,8 +1067,8 @@ impl Render for Shell {
             .key_context("Shell")
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::new_scene))
-            .on_action(cx.listener(|this, _: &CloseScene, window, cx| match this.current {
-                Some(i) => this.close(i, window, cx),
+            .on_action(cx.listener(|this, _: &ArchiveScene, window, cx| match this.current {
+                Some(i) => this.archive(i, window, cx),
                 None => window.remove_window(),
             }))
             .on_action(cx.listener(|this, _: &NextScene, window, cx| this.step(1, window, cx)))
