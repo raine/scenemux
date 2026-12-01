@@ -13,7 +13,7 @@ use gpui::{
 use crate::assets::Assets;
 use crate::chat::agent;
 use crate::ipc::{self, ChatOpen, Incoming, Reply, Request};
-use crate::scene_window::{self, *};
+use crate::scene_view::{self, *};
 use crate::store::Store;
 use crate::text_input;
 use crate::start;
@@ -22,7 +22,7 @@ actions!(scenemux_app, [Open, Quit]);
 
 /// The open scene windows.
 #[derive(Default)]
-struct Windows(Vec<(PathBuf, WindowHandle<SceneWindow>)>);
+struct Windows(Vec<(PathBuf, WindowHandle<SceneView>)>);
 
 impl Global for Windows {}
 
@@ -131,7 +131,7 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-fn windows(cx: &App) -> Vec<WindowHandle<SceneWindow>> {
+fn windows(cx: &App) -> Vec<WindowHandle<SceneView>> {
     cx.try_global::<Windows>()
         .map(|w| w.0.iter().map(|(_, h)| *h).collect())
         .unwrap_or_default()
@@ -187,14 +187,14 @@ pub fn open_scene(scene: &Path, chat: ChatOpen, cx: &mut App) -> Result<Option<S
         chat.new_chat,
         &served.root,
         &crate::state::data_dir()?,
-        scene_window::default_backend(),
+        scene_view::default_backend(),
     );
     if let Some(r) = replacement {
         state.chat = Some(r);
         Store::set(cx, &served.scene, state);
     }
     let key = served.scene.clone();
-    let handle = scene_window::open(served, cx)?;
+    let handle = scene_view::open(served, cx)?;
     Store::touch(cx, &key);
     cx.global_mut::<Windows>().0.push((key, handle));
     if let Some(s) = cx.try_global::<StartWindow>().map(|s| s.0) {

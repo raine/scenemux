@@ -28,7 +28,7 @@ enum Status {
     Normal,
 }
 
-impl SceneWindow {
+impl SceneView {
     /// The scene's folder, for the title.
     fn folder_name(&self) -> String {
         self.scene
@@ -592,7 +592,7 @@ impl SceneWindow {
     }
 }
 
-impl Render for SceneWindow {
+impl Render for SceneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if crate::theme::sync(window, cx) {
             self.send_theme(cx);

@@ -126,7 +126,7 @@ fn slug(s: &str) -> String {
     s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-impl SceneWindow {
+impl SceneView {
     /// The span a video renders: its start, end and a suffix for its name.
     fn render_span(&self) -> (f64, f64, Option<String>) {
         let (dur, t) = (self.meta.as_ref().map_or(0.0, |m| m.duration), self.current_t());
@@ -343,7 +343,7 @@ impl SceneWindow {
                 .text_color(t.tx3)
                 .child(s.to_uppercase())
         };
-        let seg_ctrl = |items: Vec<(SharedString, String, bool, Box<dyn Fn(&mut SceneWindow)>)>| {
+        let seg_ctrl = |items: Vec<(SharedString, String, bool, Box<dyn Fn(&mut SceneView)>)>| {
             let mut row = ui::segmented(t, 26.).w_full().bg(t.panel);
             for (id, name, on, act) in items {
                 row = row.child(ui::seg_item(id, name, on, false, t).flex_1().on_click(cx.listener(

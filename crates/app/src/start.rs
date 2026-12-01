@@ -261,7 +261,7 @@ impl Render for Start {
             .track_focus(&self.focus)
             .key_context("Start")
             .on_action(cx.listener(Self::new_scene))
-            .on_action(cx.listener(|_, _: &crate::scene_window::CloseWindow, window, _| window.remove_window()))
+            .on_action(cx.listener(|_, _: &crate::scene_view::CloseWindow, window, _| window.remove_window()))
             .size_full()
             .flex()
             .flex_col()

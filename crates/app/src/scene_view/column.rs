@@ -12,7 +12,7 @@ use crate::ui;
 
 /// What the column puts in the chat's slot.
 pub(super) struct Tray {
-    pub owner: WeakEntity<SceneWindow>,
+    pub owner: WeakEntity<SceneView>,
 }
 
 impl Render for Tray {
@@ -23,7 +23,7 @@ impl Render for Tray {
     }
 }
 
-impl SceneWindow {
+impl SceneView {
     pub(super) fn render_column(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()

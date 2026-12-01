@@ -12,7 +12,7 @@ pub mod host;
 pub mod ipc;
 pub mod notes;
 pub mod reload;
-mod scene_window;
+mod scene_view;
 pub mod state;
 mod start;
 mod store;

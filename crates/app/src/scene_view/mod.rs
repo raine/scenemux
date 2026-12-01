@@ -194,7 +194,7 @@ struct Commit {
     to: To,
 }
 
-pub struct SceneWindow {
+pub struct SceneView {
     pub scene: PathBuf,
     root: PathBuf,
     server: SceneServer,
@@ -300,7 +300,7 @@ pub fn default_backend() -> Backend {
     }
 }
 
-impl SceneWindow {
+impl SceneView {
     pub fn new(
         served: Served,
         server: SceneServer,
@@ -395,7 +395,7 @@ impl SceneWindow {
             }),
         ];
         let initial = window.viewport_size();
-        let mut this = SceneWindow {
+        let mut this = SceneView {
             scene: served.scene,
             root: served.root,
             server,
@@ -1838,7 +1838,7 @@ fn load_error(generation: u64, message: String) -> SceneError {
     }
 }
 
-impl Focusable for SceneWindow {
+impl Focusable for SceneView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
@@ -1851,7 +1851,7 @@ mod timeline;
 mod transport;
 
 /// Opens a window for a scene. `server` serves its root.
-pub fn open(served: Served, cx: &mut App) -> anyhow::Result<WindowHandle<SceneWindow>> {
+pub fn open(served: Served, cx: &mut App) -> anyhow::Result<WindowHandle<SceneView>> {
     let server = SceneServer::start_with(&served.root, Some(host::control_handler()))?;
     let state = Store::get(cx, &served.scene);
     let content = state
@@ -1871,7 +1871,7 @@ pub fn open(served: Served, cx: &mut App) -> anyhow::Result<WindowHandle<SceneWi
             show: true,
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| SceneWindow::new(served, server, state, window, cx)),
+        |window, cx| cx.new(|cx| SceneView::new(served, server, state, window, cx)),
     )?;
     handle.update(cx, |this, window, cx| {
         window.focus(&this.focus, cx);

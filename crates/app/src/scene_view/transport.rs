@@ -37,7 +37,7 @@ fn compaction(width: f32, centre: f32, loop_w: f32, left_w: f32) -> u8 {
     if left_w > side { 3 } else { level }
 }
 
-impl SceneWindow {
+impl SceneView {
     /// The transport and the timeline under the stage, as one surface.
     pub(super) fn render_bands(&self, now: f64, t: &Theme, cx: &mut Context<Self>) -> Div {
         let bar_cell = self.bar.clone();

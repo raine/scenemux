@@ -59,7 +59,7 @@ fn seg_duration(d: f64) -> String {
     }
 }
 
-impl SceneWindow {
+impl SceneView {
     pub(super) fn render_timeline(
         &self,
         now: f64,
