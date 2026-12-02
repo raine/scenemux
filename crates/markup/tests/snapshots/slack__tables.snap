@@ -1,0 +1,31 @@
+---
+source: crates/markup/tests/slack.rs
+expression: "snapshot(\"| Left | Center | Right | None |\\n|:-----|:------:|------:|------|\\n\\\n         | `a|b` | *c* | <https://x.y|l|k> | [a|b](https://x.y/?q=1|2) |\\n| ragged |\\nafter\\n\\nnot | a table\\n\")"
+---
+table [Left, Center, Right, None]
+  header
+    cell
+      "Left"
+    cell
+      "Center"
+    cell
+      "Right"
+    cell
+      "None"
+  row
+    cell
+      "a|b" code
+    cell
+      "c" strong
+    cell
+      "l|k" -> https://x.y
+    cell
+      "a|b" -> https://x.y/?q=1|2
+  row
+    cell
+      "ragged"
+    cell
+    cell
+    cell
+paragraph
+  "after\n\nnot | a table"

@@ -1,0 +1,12 @@
+---
+source: crates/markup/tests/slack.rs
+expression: "snapshot(\"`**not bold** [x](https://a.b)` and **a `**` b** *a \\\\* b*\\n\")"
+---
+paragraph
+  "**not bold** [x](https://a.b)" code
+  " and "
+  "a " strong
+  "**" strong+code
+  " b" strong
+  " "
+  "a * b" emph

@@ -1,0 +1,9 @@
+[package]
+name = "chat-agent"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+futures = "0.3"
+markup = { path = "../markup" }

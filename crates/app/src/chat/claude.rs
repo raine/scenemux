@@ -1,4 +1,4 @@
-//! Claude Code behind the chat's agent contract ([`draftmux_agent`]), over
+//! Claude Code behind the chat's agent contract ([`chat_agent`]), over
 //! claude-rpc's [`Agent`].
 //!
 //! - **Session.** The chat's own session ([`Session::Draft`]): started with
@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use draftmux_agent as contract;
-use draftmux_claude_rpc::{
+use chat_agent as contract;
+use claude_rpc::{
     Agent, AgentEvent, Config, DraftSession, Error, Hook, HookEvent, HookInput, HookRequest,
     LaunchSpec, McpCall, ModelInfo, OnFailure, SdkMcpServer, Session, SettingSource, Tool,
     ToolHost, ToolOutput, ToolSpec,

@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use draftmux_agent as contract;
+use chat_agent as contract;
 use futures::channel::mpsc;
 
 use super::host::Host;
@@ -115,7 +115,7 @@ pub fn fork(source: &ForkSource, root: &Path, data_dir: &Path) -> Result<ChatRec
             transcript,
             config_dir,
             ..
-        } => draftmux_claude_rpc::Snapshot::take(transcript, &dir).map(|snap| {
+        } => claude_rpc::Snapshot::take(transcript, &dir).map(|snap| {
             record.fork_boundary = Some(snap.boundary);
             record.config_dir = config_dir.clone();
         }),

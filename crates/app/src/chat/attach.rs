@@ -18,7 +18,7 @@
 use std::path::Path;
 
 use base64::Engine as _;
-use draftmux_agent::{Content, Image};
+use chat_agent::{Content, Image};
 
 use crate::geometry::Region;
 use crate::notes::{self, Annotation, ShotStatus, clock, js_number};

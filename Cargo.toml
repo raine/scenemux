@@ -18,11 +18,10 @@ publish = false
 gpui = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc659fcc06453e6358843dfe216", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc659fcc06453e6358843dfe216", default-features = false }
 app = { path = "crates/app" }
-# draftmux's agent protocol crates (no UI), pinned to one commit.
-draftmux-agent = { git = "file:///Users/raine/code/draftmux", rev = "72608ab6c21947e99d71c6194064f2d8ed70dd86" }
-draftmux-claude-rpc = { git = "file:///Users/raine/code/draftmux", rev = "72608ab6c21947e99d71c6194064f2d8ed70dd86" }
-draftmux-pi-rpc = { git = "file:///Users/raine/code/draftmux", rev = "72608ab6c21947e99d71c6194064f2d8ed70dd86" }
-markup = { git = "file:///Users/raine/code/draftmux", rev = "72608ab6c21947e99d71c6194064f2d8ed70dd86" }
+chat-agent = { path = "crates/chat-agent" }
+claude-rpc = { path = "crates/claude-rpc" }
+pi-rpc = { path = "crates/pi-rpc" }
+markup = { path = "crates/markup" }
 futures = "0.3"
 engine = { path = "crates/engine" }
 async-channel = "2.5"

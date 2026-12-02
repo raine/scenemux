@@ -183,9 +183,8 @@ dependencies = [
  "async-channel",
  "base64",
  "block2 0.6.2",
- "draftmux-agent",
- "draftmux-claude-rpc",
- "draftmux-pi-rpc",
+ "chat-agent",
+ "claude-rpc",
  "engine",
  "futures",
  "gpui",
@@ -197,6 +196,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-javascript-core",
  "objc2-web-kit",
+ "pi-rpc",
  "raw-window-handle",
  "regex",
  "serde",
@@ -731,6 +731,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "chat-agent"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "markup",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -796,6 +804,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "claude-rpc"
+version = "0.1.0"
+dependencies = [
+ "chat-agent",
+ "chrono",
+ "futures",
+ "libc",
+ "process",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -852,6 +875,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
+]
+
+[[package]]
+name = "console"
+version = "0.16.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e96a4956774c13c126a8b5af4daa79384f4d826534c95a02d76afb39e2ab64e3"
+dependencies = [
+ "encode_unicode",
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
@@ -1156,49 +1190,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "draftmux-agent"
-version = "0.1.0"
-source = "git+file:///Users/raine/code/draftmux?rev=72608ab6c21947e99d71c6194064f2d8ed70dd86#72608ab6c21947e99d71c6194064f2d8ed70dd86"
-dependencies = [
- "futures",
- "markup",
-]
-
-[[package]]
-name = "draftmux-claude-rpc"
-version = "0.1.0"
-source = "git+file:///Users/raine/code/draftmux?rev=72608ab6c21947e99d71c6194064f2d8ed70dd86#72608ab6c21947e99d71c6194064f2d8ed70dd86"
-dependencies = [
- "draftmux-agent",
- "draftmux-process",
- "futures",
- "libc",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "draftmux-pi-rpc"
-version = "0.1.0"
-source = "git+file:///Users/raine/code/draftmux?rev=72608ab6c21947e99d71c6194064f2d8ed70dd86#72608ab6c21947e99d71c6194064f2d8ed70dd86"
-dependencies = [
- "draftmux-agent",
- "draftmux-process",
- "futures",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "draftmux-process"
-version = "0.1.0"
-source = "git+file:///Users/raine/code/draftmux?rev=72608ab6c21947e99d71c6194064f2d8ed70dd86#72608ab6c21947e99d71c6194064f2d8ed70dd86"
-dependencies = [
- "libc",
- "windows-sys",
-]
-
-[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1241,6 +1232,12 @@ dependencies = [
  "vswhom",
  "winreg",
 ]
+
+[[package]]
+name = "encode_unicode"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
 name = "endi"
@@ -2546,6 +2543,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "insta"
+version = "1.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b67d3d2e287e4b86c10b3f3b641033d1f89b74bdb39d05f34952e2b9a6fe21cd"
+dependencies = [
+ "console",
+ "once_cell",
+ "similar",
+ "tempfile",
+]
+
+[[package]]
 name = "interpolate_name"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2890,10 +2899,11 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 [[package]]
 name = "markup"
 version = "0.1.0"
-source = "git+file:///Users/raine/code/draftmux?rev=72608ab6c21947e99d71c6194064f2d8ed70dd86#72608ab6c21947e99d71c6194064f2d8ed70dd86"
 dependencies = [
  "comrak",
  "indexmap",
+ "insta",
+ "pulldown-cmark",
  "serde_yaml_ng",
  "syntect",
  "two-face",
@@ -3818,6 +3828,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pi-rpc"
+version = "0.1.0"
+dependencies = [
+ "chat-agent",
+ "futures",
+ "libc",
+ "process",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3987,6 +4010,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "process"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4003,6 +4034,17 @@ checksum = "4488a4a36b9a4ba6b9334a32a39971f77c1436ec82c38707bce707699cc3bbcb"
 dependencies = [
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]
@@ -4647,6 +4689,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f48ea32978b7ad365bd1ecce83827746d5d50dc006a8c85112b7acc3c716e3e7"
 
 [[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
+
+[[package]]
 name = "simplecss"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5238,6 +5286,12 @@ dependencies = [
  "tempfile",
  "windows-sys",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bidi"

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use base64::Engine as _;
-use draftmux_agent::{Content, Image};
+use chat_agent::{Content, Image};
 use futures::channel::oneshot;
 use serde_json::Value;
 

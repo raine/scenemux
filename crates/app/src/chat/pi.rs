@@ -1,4 +1,4 @@
-//! pi behind the chat's agent contract ([`draftmux_agent`]), over pi-rpc's
+//! pi behind the chat's agent contract ([`chat_agent`]), over pi-rpc's
 //! [`Agent`], with scenemux's extension (`pi-extension/scenemux.ts`).
 //!
 //! - **Session.** The chat's own session file in its directory: pi starts
@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use draftmux_agent as contract;
-use draftmux_pi_rpc::{
+use chat_agent as contract;
+use pi_rpc::{
     Agent, AgentEvent, AssistantDelta, CommandFactory, Disposition, Error, Event, LaunchSpec,
     State, ThinkingLevel, long_cache_retention,
 };
@@ -358,7 +358,7 @@ fn state_from(state: State) -> contract::State {
     }
 }
 
-fn model_from(model: draftmux_pi_rpc::Model) -> contract::Model {
+fn model_from(model: pi_rpc::Model) -> contract::Model {
     contract::Model {
         provider: model.provider,
         id: model.id,

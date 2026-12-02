@@ -1,0 +1,7 @@
+---
+source: crates/markup/tests/slack.rs
+expression: "posted(\"## Steps for _today_\\n\")"
+---
+paragraph
+  "Steps for " strong
+  "today" strong+emph

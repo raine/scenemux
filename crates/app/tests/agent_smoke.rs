@@ -22,7 +22,7 @@ use app::chat::frame::SceneInfo;
 use app::chat::host::{self, FrameQuery, Host};
 use app::chat::record::{Backend, ChatRecord};
 use app::errors::SceneError;
-use draftmux_agent::{Content, Event, ToolKind};
+use chat_agent::{Content, Event, ToolKind};
 use futures::StreamExt;
 
 const MARKER: &str = "smokeMarker42 is not defined";

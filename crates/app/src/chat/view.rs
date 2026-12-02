@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use draftmux_agent::transcript::{self, DiffLine, Item, Retry, Target, Transcript};
-use draftmux_agent::{self as contract, Content, Event, ToolKind};
+use chat_agent::transcript::{self, DiffLine, Item, Retry, Target, Transcript};
+use chat_agent::{self as contract, Content, Event, ToolKind};
 use futures::{FutureExt, StreamExt};
 use gpui::prelude::*;
 use gpui::{
