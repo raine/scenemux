@@ -1,5 +1,5 @@
 Run:
 
 ```sh
-cargo test -p draftmux
+cargo test -p app
 ```

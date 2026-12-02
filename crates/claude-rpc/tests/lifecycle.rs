@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use chat_agent::Message;
 use claude_rpc::{
-    Agent, AgentEvent, Config, DraftSession, Error, Hook, HookEvent, HookInput, LaunchSpec,
-    Missing, Session, Tool,
+    Agent, AgentEvent, Config, Error, Hook, HookEvent, HookInput, LaunchSpec, Missing,
+    OwnedSession, Session, Tool,
 };
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
@@ -458,7 +458,7 @@ fn incoming_requests_are_answered_or_refused() {
         control_in(
             "init",
             json!({"subtype": "initialize", "hooks": {"PreToolUse": [
-                {"matcher": "Edit|Write", "hookCallbackIds": ["draftmux_hook_0"], "timeout": 5}
+                {"matcher": "Edit|Write", "hookCallbackIds": ["claude_rpc_hook_0"], "timeout": 5}
             ]}}),
         ),
         ack("init", json!({"models": [], "hooks_applied": true})),
@@ -476,10 +476,10 @@ fn incoming_requests_are_answered_or_refused() {
         reply(
             "h0",
             "success",
-            json!({"response": deny("Draftmux has no hook with this id")}),
+            json!({"response": deny("the app has no hook with this id")}),
         ),
         // Answered by the test: proceed, drop, deny.
-        hook("h1", "draftmux_hook_0"),
+        hook("h1", "claude_rpc_hook_0"),
         reply("h1", "success", json!({"response": {}})),
         request(
             "p1",
@@ -489,13 +489,13 @@ fn incoming_requests_are_answered_or_refused() {
             "p1",
             "success",
             json!({"response": {"behavior": "deny",
-                "message": "Draftmux didn't answer the permission request"}}),
+                "message": "the app didn't answer the permission request"}}),
         ),
-        hook("h2", "draftmux_hook_0"),
+        hook("h2", "claude_rpc_hook_0"),
         reply(
             "h2",
             "success",
-            json!({"response": deny("outside the draft")}),
+            json!({"response": deny("outside the project")}),
         ),
         "### eof".into(),
     ]
@@ -523,7 +523,7 @@ fn incoming_requests_are_answered_or_refused() {
     let AgentEvent::Hook(request) = h.next() else {
         panic!("expected a hook call");
     };
-    assert!(request.deny("outside the draft"));
+    assert!(request.deny("outside the project"));
     h.agent().blur();
     h.assert_finished(0);
 }
@@ -536,7 +536,7 @@ fn callbacks_are_denied_when_the_receiver_is_gone() {
             {"subtype": "can_use_tool", "tool_name": "Edit", "input": {}}}),
         json!({"type": "control_response", "response": {"subtype": "success",
             "request_id": "p1", "response": {"behavior": "deny",
-            "message": "Draftmux didn't answer the permission request"}}}),
+            "message": "the app didn't answer the permission request"}}}),
     );
     let mut h = Harness::new(&[&script]);
     h.agent().focus().unwrap();
@@ -938,32 +938,32 @@ fn stop_escalates_when_claude_ignores_eof_and_sigterm() {
     assert_gone(child);
 }
 
-const DRAFT_ID: &str = "11111111-1111-4111-8111-111111111111";
+const SESSION_ID: &str = "11111111-1111-4111-8111-111111111111";
 
-/// A draft session in `root/draft`, with `root/home` as the `HOME` claude
+/// An owned session in `root/chat`, with `root/home` as the `HOME` claude
 /// gets and a `CLAUDE_CONFIG_DIR` the session overrides.
-fn draft_harness(
+fn owned_harness(
     scripts: &[&str],
     root: &std::path::Path,
-    edit: impl FnOnce(&mut DraftSession),
+    edit: impl FnOnce(&mut OwnedSession),
 ) -> Harness {
-    let dir = root.join("draft");
+    let dir = root.join("chat");
     std::fs::create_dir_all(&dir).unwrap();
-    let mut draft = DraftSession {
-        id: DRAFT_ID.into(),
+    let mut session = OwnedSession {
+        id: SESSION_ID.into(),
         dir,
         config_dir: None,
         fork_boundary: None,
         transcript: None,
     };
-    edit(&mut draft);
+    edit(&mut session);
     let home = root.join("home");
     Harness::with(scripts, config(), |spec| {
         spec.env.push(("HOME".into(), "/nonexistent".into()));
         spec.extra_env.push(("HOME".into(), home.into()));
         spec.extra_env
             .push(("CLAUDE_CONFIG_DIR".into(), "/nonexistent".into()));
-        spec.session = Some(Session::Draft(draft));
+        spec.session = Some(Session::Owned(session));
     })
 }
 
@@ -993,16 +993,16 @@ fn writing_turn(text: &str, path: &std::path::Path, line: &str) -> String {
 }
 
 #[test]
-fn a_new_draft_session_is_recorded_adopted_and_resumed_from_the_draft() {
+fn a_new_owned_session_is_recorded_adopted_and_resumed_from_its_dir() {
     let root = tempfile::tempdir().unwrap();
     let native = root
         .path()
-        .join(format!("home/.claude/projects/-tmp-x/{DRAFT_ID}.jsonl"));
-    let owned = root.path().join(format!("draft/{DRAFT_ID}.jsonl"));
+        .join(format!("home/.claude/projects/-tmp-x/{SESSION_ID}.jsonl"));
+    let owned = root.path().join(format!("chat/{SESSION_ID}.jsonl"));
     let line = r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"one"}}"#;
     let first = format!("{INIT}\n{}\n### eof", writing_turn("one", &native, line));
     let second = format!("{INIT}\n### eof");
-    let mut h = draft_harness(&[&first, &second], root.path(), |_| {});
+    let mut h = owned_harness(&[&first, &second], root.path(), |_| {});
     resolve(h.agent().prompt("one".into())).unwrap();
     let events = h.until("Transcript");
     assert_eq!(
@@ -1013,13 +1013,16 @@ fn a_new_draft_session_is_recorded_adopted_and_resumed_from_the_draft() {
         ]
     );
     let record = h.record(0);
-    assert!(has_args(&record, &["--session-id", DRAFT_ID]), "{record}");
+    assert!(has_args(&record, &["--session-id", SESSION_ID]), "{record}");
     assert!(record["env"].get("CLAUDE_CONFIG_DIR").is_none());
 
     h.agent().stop();
     h.assert_finished(0);
     assert_eq!(h.take(1), [format!("Transcript({})", owned.display())]);
-    assert!(!native.exists() && owned.is_file(), "moved into the draft");
+    assert!(
+        !native.exists() && owned.is_file(),
+        "moved into the session directory"
+    );
     let history = h.agent().history().unwrap();
     assert_eq!(history.earlier, 0);
     assert_eq!(
@@ -1040,16 +1043,16 @@ fn a_new_draft_session_is_recorded_adopted_and_resumed_from_the_draft() {
 }
 
 #[test]
-fn a_fork_starts_from_its_snapshot_with_the_draft_config_dir() {
+fn a_fork_starts_from_its_snapshot_with_the_session_config_dir() {
     let root = tempfile::tempdir().unwrap();
     let config_dir = root.path().join("config");
-    let snapshot = root.path().join("draft/source.jsonl");
+    let snapshot = root.path().join("chat/source.jsonl");
     std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
     std::fs::write(&snapshot, "").unwrap();
     let script = format!("{INIT}\n### eof");
-    let mut h = draft_harness(&[&script], root.path(), |draft| {
-        draft.fork_boundary = Some("b".into());
-        draft.config_dir = Some(config_dir.clone());
+    let mut h = owned_harness(&[&script], root.path(), |session| {
+        session.fork_boundary = Some("b".into());
+        session.config_dir = Some(config_dir.clone());
     });
     h.agent().focus().unwrap();
     assert_eq!(h.take(1), ["Ready(1)"]);
@@ -1062,7 +1065,7 @@ fn a_fork_starts_from_its_snapshot_with_the_draft_config_dir() {
                 snapshot.to_str().unwrap(),
                 "--fork-session",
                 "--session-id",
-                DRAFT_ID,
+                SESSION_ID,
             ]
         ),
         "{record}"
@@ -1079,42 +1082,42 @@ fn a_fork_starts_from_its_snapshot_with_the_draft_config_dir() {
 fn a_lost_transcript_or_snapshot_is_reported_without_starting_claude() {
     let root = tempfile::tempdir().unwrap();
     let recorded = root.path().join("gone.jsonl");
-    let h = draft_harness(&[], root.path(), |draft| {
-        draft.fork_boundary = Some("b".into());
-        draft.transcript = Some(recorded.clone());
+    let h = owned_harness(&[], root.path(), |session| {
+        session.fork_boundary = Some("b".into());
+        session.transcript = Some(recorded.clone());
     });
     assert_eq!(
         h.agent().focus(),
         Err(Error::Missing(Missing::Transcript(recorded.clone())))
     );
     let message = h.agent().history().unwrap_err();
-    assert!(message.contains("draft's text is unaffected"), "{message}");
+    assert!(message.contains("is missing"), "{message}");
 
-    let h = draft_harness(&[], root.path(), |draft| {
-        draft.fork_boundary = Some("b".into());
+    let h = owned_harness(&[], root.path(), |session| {
+        session.fork_boundary = Some("b".into());
     });
     assert_eq!(
         h.agent().focus(),
         Err(Error::Missing(Missing::Snapshot(
-            root.path().join("draft/source.jsonl")
+            root.path().join("chat/source.jsonl")
         )))
     );
     assert!(!h.dir.path().join("record-0").exists(), "nothing started");
 }
 
 #[test]
-fn a_draft_transcript_is_never_replaced_by_one_in_claude_storage() {
+fn an_owned_transcript_is_never_replaced_by_one_in_claude_storage() {
     let root = tempfile::tempdir().unwrap();
     let native = root
         .path()
-        .join(format!("home/.claude/projects/-tmp-x/{DRAFT_ID}.jsonl"));
-    let owned = root.path().join(format!("draft/{DRAFT_ID}.jsonl"));
+        .join(format!("home/.claude/projects/-tmp-x/{SESSION_ID}.jsonl"));
+    let owned = root.path().join(format!("chat/{SESSION_ID}.jsonl"));
     std::fs::create_dir_all(native.parent().unwrap()).unwrap();
     std::fs::create_dir_all(owned.parent().unwrap()).unwrap();
     std::fs::write(&native, "stray\n").unwrap();
-    std::fs::write(&owned, "draft\n").unwrap();
+    std::fs::write(&owned, "owned\n").unwrap();
     let script = format!("{INIT}\n### eof");
-    let mut h = draft_harness(&[&script], root.path(), |_| {});
+    let mut h = owned_harness(&[&script], root.path(), |_| {});
     h.agent().focus().unwrap();
     assert_eq!(h.take(1), ["Ready(1)"]);
     assert!(has_args(
@@ -1124,7 +1127,7 @@ fn a_draft_transcript_is_never_replaced_by_one_in_claude_storage() {
     h.agent().stop();
     h.assert_finished(0);
     h.quiet(Duration::from_millis(100));
-    assert_eq!(std::fs::read_to_string(&owned).unwrap(), "draft\n");
+    assert_eq!(std::fs::read_to_string(&owned).unwrap(), "owned\n");
     assert_eq!(std::fs::read_to_string(&native).unwrap(), "stray\n");
 }
 
@@ -1169,7 +1172,7 @@ fn hooks_claude_does_not_confirm_fail_the_prompt() {
         control_in(
             "init",
             json!({"subtype": "initialize", "hooks": {"PreToolUse": [
-                {"hookCallbackIds": ["draftmux_hook_0"], "timeout": 30}
+                {"hookCallbackIds": ["claude_rpc_hook_0"], "timeout": 30}
             ]}}),
         ),
         ack("init", json!({"models": []})),
@@ -1212,8 +1215,7 @@ struct Host {
 impl claude_rpc::ToolHost for Host {
     fn tools(
         &self,
-    ) -> futures::future::BoxFuture<'static, Result<Vec<claude_rpc::ToolSpec>, String>>
-    {
+    ) -> futures::future::BoxFuture<'static, Result<Vec<claude_rpc::ToolSpec>, String>> {
         Box::pin(async {
             Ok(vec![claude_rpc::ToolSpec {
                 name: "frame".into(),
@@ -1236,10 +1238,7 @@ impl claude_rpc::ToolHost for Host {
             }
             Ok(claude_rpc::ToolOutput {
                 content: vec![
-                    chat_agent::Content::Text(format!(
-                        "{} {:?}",
-                        call.arguments, call.tool_use_id
-                    )),
+                    chat_agent::Content::Text(format!("{} {:?}", call.arguments, call.tool_use_id)),
                     chat_agent::Content::Image(chat_agent::Image {
                         media_type: "image/png".into(),
                         data: "iVBOR".into(),
@@ -1360,15 +1359,15 @@ fn hooks_of_each_event_get_their_input_and_answers() {
         control_in(
             "init",
             json!({"subtype": "initialize", "hooks": {
-                "PostToolUse": [{"hookCallbackIds": ["draftmux_hook_0"], "matcher": "Bash",
+                "PostToolUse": [{"hookCallbackIds": ["claude_rpc_hook_0"], "matcher": "Bash",
                     "timeout": 5, "onFailure": "continue"}],
-                "Stop": [{"hookCallbackIds": ["draftmux_hook_1"], "timeout": 5}],
+                "Stop": [{"hookCallbackIds": ["claude_rpc_hook_1"], "timeout": 5}],
             }}),
         ),
         ack("init", json!({"models": [], "hooks_applied": true})),
         hook(
             "h1",
-            "draftmux_hook_0",
+            "claude_rpc_hook_0",
             json!({"hook_event_name": "PostToolUse", "tool_name": "Bash",
                 "tool_input": {"command": "echo hi"},
                 "tool_response": {"stdout": "hi", "stderr": ""}, "tool_use_id": "toolu_1"}),
@@ -1378,13 +1377,13 @@ fn hooks_of_each_event_get_their_input_and_answers() {
             json!({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                 "additionalContext": "Scene error at t=1.2"}}),
         ),
-        hook("h2", "draftmux_hook_1", stop(false)),
+        hook("h2", "claude_rpc_hook_1", stop(false)),
         success_in(
             "h2",
             json!({"decision": "block", "reason": "Fix the scene error first."}),
         ),
         // Dropped unanswered: a Stop hook then makes no decision.
-        hook("h3", "draftmux_hook_1", stop(true)),
+        hook("h3", "claude_rpc_hook_1", stop(true)),
         success_in("h3", json!({})),
         "### eof".into(),
     ]
@@ -1454,7 +1453,7 @@ fn blocking_hooks_need_claude_to_honor_on_failure() {
         control_in(
             "init",
             json!({"subtype": "initialize", "hooks": {"Stop": [
-                {"hookCallbackIds": ["draftmux_hook_0"], "onFailure": "block"}
+                {"hookCallbackIds": ["claude_rpc_hook_0"], "onFailure": "block"}
             ]}}),
         ),
         ack("init", json!({"models": [], "hooks_applied": true})),

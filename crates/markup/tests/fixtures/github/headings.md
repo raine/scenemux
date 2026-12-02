@@ -14,4 +14,4 @@ The `markup` crate now parses **alerts** and _task lists_.
 
 ###### Sixth level
 
-Closing paragraph with a [link to the docs](https://github.com/raine/draftmux) and ~~old~~ new text.
+Closing paragraph with a [link to the docs](https://github.com/raine/scenemux) and ~~old~~ new text.

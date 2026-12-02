@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use chat_agent as contract;
 use claude_rpc::{
-    Agent, AgentEvent, Config, DraftSession, Error, Hook, HookEvent, HookInput, HookRequest,
-    LaunchSpec, McpCall, ModelInfo, OnFailure, SdkMcpServer, Session, SettingSource, Tool,
-    ToolHost, ToolOutput, ToolSpec,
+    Agent, AgentEvent, Config, Error, Hook, HookEvent, HookInput, HookRequest, LaunchSpec, McpCall,
+    ModelInfo, OnFailure, OwnedSession, SdkMcpServer, Session, SettingSource, Tool, ToolHost,
+    ToolOutput, ToolSpec,
 };
 use futures::channel::{mpsc, oneshot};
 use futures::{FutureExt, StreamExt, future};
@@ -93,7 +93,7 @@ pub fn start(
         // The user's and the repository's settings and CLAUDE.md, as the
         // user's own Claude Code in this repository has them.
         setting_sources: vec![SettingSource::User, SettingSource::Project, SettingSource::Local],
-        session: Some(Session::Draft(DraftSession {
+        session: Some(Session::Owned(OwnedSession {
             id: r.id.clone(),
             dir: spec.dir.clone(),
             config_dir: r.config_dir.clone(),
@@ -646,7 +646,6 @@ impl Observer {
                     duration: None,
                     patch: None,
                 },
-                draft_write: false,
             });
         }
     }

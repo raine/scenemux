@@ -1,6 +1,6 @@
 //! `Agent` against `fake-pi` replaying scripts. `fixtures/*.jsonl` are
-//! recordings of pi 1.5.0 with the bundled extension, scrubbed of private
-//! content.
+//! recordings of pi 1.5.0 with an extension that adds context, scrubbed of
+//! private content.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,12 +10,11 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use chat_agent::Content;
-use pi_rpc::{
-    Agent, AgentEvent, AssistantDelta, Disposition, DraftExtension, Error, Event, LaunchSpec,
-    ThinkingLevel,
-};
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
 use futures::executor::block_on;
+use pi_rpc::{
+    Agent, AgentEvent, AssistantDelta, Disposition, Error, Event, LaunchSpec, ThinkingLevel,
+};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -65,9 +64,7 @@ impl Harness {
             command
                 .env_clear()
                 .env("FAKE_PI_SCRIPT", &paths[n])
-                .env("FAKE_PI_RECORD", record.with_extension(n.to_string()))
-                .env("DRAFTMUX_INSTRUCTIONS", "stale")
-                .env("DRAFTMUX_SUMMARY", "stale");
+                .env("FAKE_PI_RECORD", record.with_extension(n.to_string()));
             command
         });
         let spec = LaunchSpec {
@@ -76,12 +73,6 @@ impl Harness {
             cwd: dir.path().to_path_buf(),
             agent_dir: PathBuf::from("/profiles/work/agent"),
             context_files: true,
-            draft: Some(DraftExtension {
-                extension: PathBuf::from("/app/draftmux.ts"),
-                draft_path: dir.path().join("draft.md"),
-                instructions: None,
-                summary: None,
-            }),
         };
         let mut spec = spec;
         edit(&mut spec);
@@ -229,7 +220,7 @@ fn prompt_round_trip_from_recording() {
     let events = h.until_settled();
 
     assert!(events.contains(&AgentEvent::Pi(Event::Status {
-        key: "draftmux.trust".into(),
+        key: "extension.trust".into(),
         text: Some("trusted".into()),
     })));
     assert_eq!(assistant_text(&events), ["pong"]);
@@ -262,14 +253,7 @@ fn spawn_contract() {
     let session = h.dir.path().join("session.jsonl");
     assert_eq!(
         record["args"],
-        serde_json::json!([
-            "--mode",
-            "rpc",
-            "--session",
-            session,
-            "-e",
-            "/app/draftmux.ts"
-        ])
+        serde_json::json!(["--mode", "rpc", "--session", session])
     );
     assert_eq!(
         Path::new(record["cwd"].as_str().unwrap())
@@ -279,24 +263,13 @@ fn spawn_contract() {
     );
     let env = &record["env"];
     assert_eq!(env["PI_CODING_AGENT_DIR"], "/profiles/work/agent");
-    assert_eq!(env["DRAFTMUX_MODE"], "draft");
-    assert!(env.get("DRAFTMUX_TARGET").is_none());
-    assert_eq!(
-        env["DRAFTMUX_DRAFT_PATH"],
-        h.dir.path().join("draft.md").to_str().unwrap()
-    );
-    assert!(env.get("DRAFTMUX_INSTRUCTIONS").is_none());
-    assert!(env.get("DRAFTMUX_SUMMARY").is_none());
-    // The retention selection calls use, so each reads what the other cached.
-    assert_eq!(env["PI_CACHE_RETENTION"], "long");
+    // Left to the host's command.
+    assert!(env.get("PI_CACHE_RETENTION").is_none());
 }
 
 #[test]
 fn settings_reach_the_process() {
     let h = Harness::with_spec(&[&script("### eof")], IDLE, REQUEST, |spec| {
-        let draft = spec.draft.as_mut().unwrap();
-        draft.instructions = Some("Short paragraphs.".into());
-        draft.summary = Some("The reviewer is Odile.".into());
         spec.context_files = false;
     });
     h.agent.focus().unwrap();
@@ -306,27 +279,6 @@ fn settings_reach_the_process() {
         args.iter().any(|arg| arg == "--no-context-files"),
         "{args:?}"
     );
-    assert_eq!(record["env"]["DRAFTMUX_INSTRUCTIONS"], "Short paragraphs.");
-    assert_eq!(record["env"]["DRAFTMUX_SUMMARY"], "The reviewer is Odile.");
-}
-
-#[test]
-fn without_a_draft_pi_runs_with_only_the_hosts_arguments() {
-    let h = Harness::with_spec(&[&script("### eof")], IDLE, REQUEST, |spec| {
-        spec.draft = None;
-    });
-    h.agent.focus().unwrap();
-    let record = h.record(0);
-    let session = h.dir.path().join("session.jsonl");
-    assert_eq!(
-        record["args"],
-        serde_json::json!(["--mode", "rpc", "--session", session])
-    );
-    let env = &record["env"];
-    assert_eq!(env["PI_CODING_AGENT_DIR"], "/profiles/work/agent");
-    assert!(env.get("DRAFTMUX_MODE").is_none());
-    assert!(env.get("DRAFTMUX_DRAFT_PATH").is_none());
-    assert!(env.get("PI_CACHE_RETENTION").is_none());
 }
 
 #[test]
@@ -357,7 +309,7 @@ fn prompt_images_follow_the_text_and_come_back_after_a_crash() {
 }
 
 #[test]
-fn tool_events_and_draft_write_from_recording() {
+fn tool_events_from_recording() {
     let mut h = Harness::new(&[&fixture("tool.jsonl")]);
     let prompt =
         "Use the edit tool to change 'world' to 'there' in the draft file. Then reply 'done'.";
@@ -369,13 +321,15 @@ fn tool_events_and_draft_write_from_recording() {
     let tools: Vec<(&str, bool)> = events
         .iter()
         .filter_map(|event| match event {
-            AgentEvent::Pi(event @ Event::ToolExecutionEnd { tool_name, .. }) => {
-                Some((tool_name.as_str(), event.is_draft_write()))
-            }
+            AgentEvent::Pi(Event::ToolExecutionEnd {
+                tool_name,
+                is_error,
+                ..
+            }) => Some((tool_name.as_str(), *is_error)),
             _ => None,
         })
         .collect();
-    assert_eq!(tools, [("read", false), ("edit", true)]);
+    assert_eq!(tools, [("read", false), ("edit", false)]);
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::Pi(Event::MessageUpdate(AssistantDelta::ToolcallStart { tool_name, .. }))
@@ -477,7 +431,7 @@ fn thinking_levels_and_change() {
     assert_eq!(state.thinking_level, ThinkingLevel::High);
 }
 
-/// Switching drafts while the switch is in flight stops pi once it
+/// Switching away while the switch is in flight stops pi once it
 /// answers; the read-back doesn't start another process.
 #[test]
 fn switch_model_doesnt_restart_a_blurred_agent() {
@@ -626,7 +580,7 @@ fn run_started_before_subscription() {
 fn crash_mid_turn_reports_the_turn_and_respawns() {
     let mut h = Harness::new(&[
         &script(
-            r#">>> {"id":"2","type":"prompt","message":"draft it"}
+            r#">>> {"id":"2","type":"prompt","message":"write it"}
 {"id":"2","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
 {"type":"agent_start"}
 >>> {"id":"3","type":"get_state"}
@@ -634,13 +588,13 @@ fn crash_mid_turn_reports_the_turn_and_respawns() {
 ### exit 3"#,
         ),
         &script(
-            r#">>> {"id":"2","type":"prompt","message":"draft it"}
+            r#">>> {"id":"2","type":"prompt","message":"write it"}
 {"id":"2","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
 ### eof"#,
         ),
     ]);
     assert_eq!(
-        block_on(h.agent.prompt("draft it".into())),
+        block_on(h.agent.prompt("write it".into())),
         Ok(Disposition::Started)
     );
     assert_eq!(h.next(), AgentEvent::Pi(Event::AgentStart));
@@ -650,11 +604,11 @@ fn crash_mid_turn_reports_the_turn_and_respawns() {
     };
     assert!(error.contains("exit status: 3"), "{error}");
     assert!(error.contains("boom: out of memory"), "{error}");
-    assert_eq!(failed_turn, Some(Content::text("draft it")));
+    assert_eq!(failed_turn, Some(Content::text("write it")));
 
     // Retry: the next prompt starts a new process.
     assert_eq!(
-        block_on(h.agent.prompt("draft it".into())),
+        block_on(h.agent.prompt("write it".into())),
         Ok(Disposition::Started)
     );
     assert_eq!(h.spawns.load(Ordering::SeqCst), 2);

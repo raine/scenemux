@@ -8,5 +8,5 @@ They are MIT licensed; the upstream notice is in `LICENSE`.
 
 These cover reference links, long inline links, headings, hard breaks and
 paragraph text that could become block syntax when wrapped. The tests run
-all three wrap modes. Snapshots describe Draftmux's output, not upstream's
+all three wrap modes. Snapshots describe this crate's output, not upstream's
 expected output.

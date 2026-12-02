@@ -1,15 +1,14 @@
-//! What the chat needs from a draft's agent, whatever runs it: the commands
-//! it sends, the conversation events and history it shows, and the model it
+//! What a chat needs from a coding agent, whatever runs it: the commands it
+//! sends, the conversation events and history it shows, and the model it
 //! reports. A backend adapter turns its own protocol into these types, so
 //! the chat never reads a backend's wire format.
 //!
 //! [`transcript`] reduces the events and history to the items the chat
-//! shows, and [`quote`] is the selection format Draftmux puts in prompts.
+//! shows.
 //!
 //! The crate doesn't depend on gpui: requests return futures and events
 //! arrive as a stream, both usable from gpui's executors.
 
-pub mod quote;
 pub mod transcript;
 
 use std::fmt;
@@ -18,8 +17,8 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 
-/// One draft's agent. Its process starts on demand and stops once idle or
-/// when the agent is dropped.
+/// The agent of one conversation. Its process starts on demand and stops
+/// once idle or when the agent is dropped.
 ///
 /// Requests are sent when the method is called, not when its future is
 /// first polled, so a history request made before a prompt is answered
@@ -27,17 +26,16 @@ use futures::stream::BoxStream;
 pub trait Agent: Send + Sync {
     fn capabilities(&self) -> Capabilities;
 
-    /// The draft was selected: start the agent if it isn't running.
+    /// The conversation is shown: start the agent if it isn't running.
     fn focus(&self) -> Result<(), Error>;
 
-    /// The app switched to another draft: stop the agent now if it is idle,
-    /// otherwise once the current run settles.
+    /// The conversation is no longer shown: stop the agent now if it is
+    /// idle, otherwise once the current run settles.
     fn blur(&self);
 
     /// Sends a user message: text, and images when the backend takes them.
     /// Resolves once the agent has accepted or rejected it; the run's
-    /// progress arrives as [`Event`]s. Save the draft before calling this,
-    /// so the agent reads the editor's text.
+    /// progress arrives as [`Event`]s.
     fn prompt(&self, content: Vec<Content>) -> BoxFuture<'static, Result<Prompted, Error>>;
 
     /// Stops the current run. Its end arrives as [`Event::RunSettled`].
@@ -221,12 +219,9 @@ pub enum Event {
         id: String,
         output: String,
     },
-    /// `draft_write` says the tool changed the draft's file, so the editor
-    /// should reload it.
     ToolFinished {
         id: String,
         result: ToolResult,
-        draft_write: bool,
     },
     /// The conversation as the model sees it reached `tokens` tokens: the
     /// latest model request's input and output.
@@ -260,8 +255,8 @@ pub enum Stop {
     Error(Option<String>),
 }
 
-/// The conversation as the chat shows it: the Draftmux part, and how many
-/// messages of the source conversation came before it.
+/// The conversation as the chat shows it: its own messages, and how many
+/// messages of the conversation it was forked from came before them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct History {
     pub earlier: usize,
@@ -316,17 +311,4 @@ pub struct ToolResult {
     pub duration: Option<Duration>,
     /// The unified patch an edit made.
     pub patch: Option<String>,
-}
-
-/// What a draft started from a summary tells its agent about where it came
-/// from: the `summary` the handing-off agent wrote, and the `transcript` of
-/// the session it summarizes, to read for details the summary leaves out.
-pub fn summary_message(summary: &str, transcript: &std::path::Path) -> String {
-    format!(
-        "This session starts from a summary of the conversation the draft was handed off \
-         from, not from that conversation's history. Its full transcript is {}; read it only \
-         when the summary leaves out a detail you need.\n\n<summary>\n{}\n</summary>",
-        transcript.display(),
-        summary.trim()
-    )
 }

@@ -1,5 +1,5 @@
-//! The `claude` process of one draft: started on demand, stopped when idle
-//! or switched away from, and replaced after a crash. Control requests
+//! The `claude` process of one conversation: started on demand, stopped
+//! when idle or blurred, and replaced after a crash. Control requests
 //! claude doesn't answer in time fail, so a stuck process still goes idle.
 
 use std::collections::HashMap;
@@ -15,10 +15,10 @@ use serde_json::{Value, json};
 use chat_agent::{Content, History};
 
 use crate::connection::{Closed, Connection, EXIT_BOUND, Exit, Message, Ticket};
-use crate::launch::{HookEvent, LaunchSpec, OnFailure, Session, Tool, home};
+use crate::launch::{HookEvent, LaunchSpec, OnFailure, Session, home};
 use crate::mcp;
 use crate::protocol::{self, Init};
-use crate::session::{self, DraftSession, Missing, Start};
+use crate::session::{self, Missing, OwnedSession, Start};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -67,10 +67,10 @@ pub enum AgentEvent {
         error: String,
         failed_prompt: Option<Vec<Content>>,
     },
-    /// A [`Session::Draft`]'s transcript is now at this path: in Claude's
-    /// storage after the session's first run, then in the draft once
-    /// adopted. Record it as the draft's
-    /// [`DraftSession::transcript`], so a later start reports a lost
+    /// A [`Session::Owned`]'s transcript is now at this path: in Claude's
+    /// storage after the session's first run, then in
+    /// [`OwnedSession::dir`] once adopted. Record it as the session's
+    /// [`OwnedSession::transcript`], so a later start reports a lost
     /// transcript instead of starting over.
     Transcript(PathBuf),
 }
@@ -93,7 +93,7 @@ pub enum Error {
     /// claude didn't answer within the request timeout. It may still act on
     /// the request.
     Timeout(Duration),
-    /// The draft's session can't continue without this file.
+    /// The owned session can't continue without this file.
     Missing(Missing),
 }
 
@@ -118,7 +118,7 @@ impl std::error::Error for Error {}
 
 type Reply = Result<(), Error>;
 
-/// One draft's `claude` process.
+/// The `claude` process of one conversation.
 ///
 /// No call blocks on claude: lines are queued to a writer thread, and a
 /// timer thread per process fails control requests claude doesn't answer
@@ -127,10 +127,8 @@ type Reply = Result<(), Error>;
 /// half a second and at most the stop escalation; [`Agent::focus`] waits
 /// for it on a background thread. Contract for the app:
 ///
-/// - Call [`Agent::focus`] when the draft is selected and [`Agent::blur`]
-///   when switching away. Requests start claude when it isn't running.
-/// - Flush the autosave before [`Agent::prompt`] so claude reads the editor
-///   text.
+/// - Call [`Agent::focus`] when the conversation is shown and
+///   [`Agent::blur`] when switching away. Requests start claude when it isn't running.
 /// - Dropping the agent stops claude, interrupting a run first.
 pub struct Agent {
     shared: Arc<Shared>,
@@ -139,9 +137,9 @@ pub struct Agent {
 struct Shared {
     spec: LaunchSpec,
     config: Config,
-    /// Where Claude keeps a [`Session::Draft`]'s transcript until adopted.
+    /// Where Claude keeps a [`Session::Owned`]'s transcript until adopted.
     storage: Option<PathBuf>,
-    /// The draft session's recorded transcript, as last reported.
+    /// The owned session's recorded transcript, as last reported.
     recorded: Mutex<Option<PathBuf>>,
     events: mpsc::UnboundedSender<AgentEvent>,
     inner: Mutex<Inner>,
@@ -155,13 +153,11 @@ struct Inner {
     generation: u64,
     /// The model and effort the next process starts with.
     chosen: Chosen,
-    /// The tools the next process starts with.
-    tools: Vec<Tool>,
     live: Option<Live>,
     /// The exit of the last process stopped. The next one waits for it, so
     /// two processes never write one session.
     previous: Option<Exit>,
-    /// The draft is selected, so a process starts once `previous` exits.
+    /// The agent is focused, so a process starts once `previous` exits.
     focused: bool,
 }
 
@@ -178,8 +174,6 @@ struct Live {
     next_id: u64,
     pending: HashMap<String, Pending>,
     initialized: bool,
-    /// A prompt was written to this process.
-    prompted: bool,
     /// Why the process can't be used anymore. It is being stopped, and its
     /// exit is reported as a crash.
     failed: Option<String>,
@@ -191,7 +185,7 @@ struct Live {
     /// Permission and hook requests claude is waiting on, by request id.
     callbacks: HashMap<String, Callback>,
     stop_when_quiescent: bool,
-    /// The process created the draft session's transcript in Claude's
+    /// The process created the owned session's transcript in Claude's
     /// storage, which isn't recorded until a run of it settles.
     unrecorded: bool,
     last_activity: Instant,
@@ -225,14 +219,7 @@ struct Turn {
     /// Answers [`Agent::prompt`] while the prompt waits for `initialize`;
     /// `None` once it was written.
     held: Option<oneshot::Sender<Result<(), Error>>>,
-    /// Builds the prompt's context blocks when it is written.
-    context: Option<PromptContext>,
 }
-
-/// Builds the text blocks sent ahead of a prompt, when it is written.
-/// Called with whether the prompt is the process's first, under the
-/// agent's lock, so it must not call into the [`Agent`].
-pub(crate) type PromptContext = Box<dyn FnOnce(bool) -> Vec<String> + Send>;
 
 #[derive(Default)]
 struct Run {
@@ -276,7 +263,7 @@ impl Live {
     /// Sends a control request whose answer goes to `waiter`.
     fn request(&mut self, request: Value, waiter: Waiter, timeout: Duration) -> Result<(), Error> {
         self.next_id += 1;
-        let id = format!("draftmux_{}_{}", self.generation, self.next_id);
+        let id = format!("claude_rpc_{}_{}", self.generation, self.next_id);
         self.send(protocol::control_request(&id, request))?;
         let due = self.last_activity + timeout;
         self.pending.insert(id, Pending { waiter, due });
@@ -328,11 +315,10 @@ impl Agent {
             model: spec.model.clone(),
             effort: spec.effort.clone(),
         };
-        let tools = spec.tools.clone();
         let (storage, recorded) = match &spec.session {
-            Some(Session::Draft(draft)) => {
+            Some(Session::Owned(owned)) => {
                 let home = home(spec.extra_env.iter().rev().chain(&spec.env));
-                (Some(draft.storage(&home)), draft.transcript.clone())
+                (Some(owned.storage(&home)), owned.transcript.clone())
             }
             _ => (None, None),
         };
@@ -345,7 +331,6 @@ impl Agent {
             inner: Mutex::new(Inner {
                 generation: 0,
                 chosen,
-                tools,
                 live: None,
                 previous: None,
                 focused: false,
@@ -355,7 +340,7 @@ impl Agent {
         (Self { shared }, rx)
     }
 
-    /// The draft was selected: start claude if it isn't running. While the
+    /// The conversation is shown: start claude if it isn't running. While the
     /// previous process is still exiting, it starts on a background thread
     /// once that has exited, and a failed start shows on the next request.
     pub fn focus(&self) -> Result<(), Error> {
@@ -388,8 +373,8 @@ impl Agent {
         self.shared.focus(&mut inner)
     }
 
-    /// The app switched to another draft: stop claude now if nothing is in
-    /// flight, otherwise once the run settles.
+    /// The conversation is no longer shown: stop claude now if nothing is
+    /// in flight, otherwise once the run settles.
     pub fn blur(&self) {
         let mut inner = self.shared.lock();
         inner.focused = false;
@@ -412,7 +397,7 @@ impl Agent {
     /// as events. Claude doesn't acknowledge prompts, so a missing login
     /// only shows in [`AgentEvent::RunSettled`].
     pub fn prompt(&self, text: String) -> impl Future<Output = Result<(), Error>> + Send + use<> {
-        self.prompt_with(Content::text(text), None)
+        self.prompt_content(Content::text(text))
     }
 
     /// Like [`Agent::prompt`] for a message of text and images, sent as
@@ -421,17 +406,6 @@ impl Agent {
         &self,
         content: Vec<Content>,
     ) -> impl Future<Output = Result<(), Error>> + Send + use<> {
-        self.prompt_with(content, None)
-    }
-
-    /// Like [`Agent::prompt_content`], with text blocks from `context`
-    /// ahead of `content` in the user message. Crash reports and the
-    /// conversation's retry offer `content` alone.
-    pub(crate) fn prompt_with(
-        &self,
-        content: Vec<Content>,
-        context: Option<PromptContext>,
-    ) -> impl Future<Output = Result<(), Error>> + Send + use<> {
         let held = (|| {
             let mut inner = self.shared.lock();
             let live = self.shared.ensure_live(&mut inner)?;
@@ -439,14 +413,13 @@ impl Agent {
                 return Err(Error::Busy);
             }
             if live.initialized {
-                self.shared.write_prompt(live, content, context)?;
+                self.shared.write_prompt(live, content)?;
                 Ok(None)
             } else {
                 let (tx, rx) = oneshot::channel();
                 live.turn = Some(Turn {
                     content,
                     held: Some(tx),
-                    context,
                 });
                 Ok(Some(rx))
             }
@@ -492,24 +465,12 @@ impl Agent {
         }
     }
 
-    /// The model processes start with, as `--model` takes it; `None` for
-    /// the session's own.
-    pub(crate) fn model(&self) -> Option<String> {
-        self.shared.lock().chosen.model.clone()
-    }
-
-    /// The effort processes start with, as `--effort` takes it; `None` for
-    /// the model's default.
-    pub(crate) fn effort(&self) -> Option<String> {
-        self.shared.lock().chosen.effort.clone()
-    }
-
-    /// The conversation of a [`Session::Draft`] so far, read from its
+    /// The conversation of a [`Session::Owned`] so far, read from its
     /// transcript; empty for other sessions. Reads files, but doesn't wait
     /// for claude.
     pub fn history(&self) -> Result<History, String> {
-        match self.shared.draft() {
-            Some((draft, storage)) => draft.history(&storage),
+        match self.shared.owned() {
+            Some((owned, storage)) => owned.history(&storage),
             None => Ok(History {
                 earlier: 0,
                 messages: Vec::new(),
@@ -566,12 +527,6 @@ impl Agent {
         })();
         async move { rx?.await.unwrap_or(Err(Error::Stopped)) }
     }
-
-    /// The tools of processes started from now on. The running process
-    /// keeps its own.
-    pub(crate) fn set_tools(&self, tools: Vec<Tool>) {
-        self.shared.lock().tools = tools;
-    }
 }
 
 impl Drop for Agent {
@@ -596,15 +551,15 @@ impl Shared {
         let _ = self.events.unbounded_send(event);
     }
 
-    /// The draft session with its latest recorded transcript, and where
+    /// The owned session with its latest recorded transcript, and where
     /// Claude keeps it.
-    fn draft(&self) -> Option<(DraftSession, PathBuf)> {
-        let Some(Session::Draft(draft)) = &self.spec.session else {
+    fn owned(&self) -> Option<(OwnedSession, PathBuf)> {
+        let Some(Session::Owned(owned)) = &self.spec.session else {
             return None;
         };
-        let mut draft = draft.clone();
-        draft.transcript = self.recorded.lock().unwrap().clone();
-        Some((draft, self.storage.clone()?))
+        let mut owned = owned.clone();
+        owned.transcript = self.recorded.lock().unwrap().clone();
+        Some((owned, self.storage.clone()?))
     }
 
     fn adopt_on_exit(&self) {
@@ -618,16 +573,16 @@ impl Shared {
         self.emit(AgentEvent::Transcript(path));
     }
 
-    /// Moves the draft session's transcript into the draft. Only while no
-    /// process has the session.
+    /// Moves the owned session's transcript into its directory. Only while
+    /// no process has the session.
     fn adopt(&self) -> Result<(), Error> {
-        let Some((draft, storage)) = self.draft() else {
+        let Some((owned, storage)) = self.owned() else {
             return Ok(());
         };
-        let adopted = draft.adopt(&storage).map_err(|err| {
+        let adopted = owned.adopt(&storage).map_err(|err| {
             Error::Spawn(format!(
                 "couldn't move the transcript into {}: {err}",
-                draft.dir.display()
+                owned.dir.display()
             ))
         })?;
         if let Some(path) = adopted {
@@ -643,10 +598,10 @@ impl Shared {
             None => None,
             Some(Session::New(id)) => Some(Start::New(id.clone())),
             Some(Session::Resume(target)) => Some(Start::Resume(target.clone())),
-            Some(Session::Draft(_)) => {
+            Some(Session::Owned(_)) => {
                 self.adopt()?;
-                let (draft, _) = self.draft().expect("a draft session");
-                Some(draft.start().map_err(Error::Missing)?)
+                let (owned, _) = self.owned().expect("an owned session");
+                Some(owned.start().map_err(Error::Missing)?)
             }
         })
     }
@@ -703,7 +658,7 @@ impl Shared {
             let command = self.spec.command(
                 inner.chosen.model.as_deref(),
                 inner.chosen.effort.as_deref(),
-                &inner.tools,
+                &self.spec.tools,
                 start.as_ref(),
             );
             let conn = Connection::spawn(command, self.config.max_record, move |message| {
@@ -716,7 +671,6 @@ impl Shared {
                 next_id: 0,
                 pending: HashMap::new(),
                 initialized: false,
-                prompted: false,
                 failed: None,
                 turn: None,
                 run: None,
@@ -726,7 +680,7 @@ impl Shared {
                 unrecorded: matches!(
                     (&self.spec.session, &start),
                     (
-                        Some(Session::Draft(_)),
+                        Some(Session::Owned(_)),
                         Some(Start::New(_) | Start::Fork { .. })
                     )
                 ),
@@ -753,19 +707,11 @@ impl Shared {
     }
 
     /// Writes the prompt of a new turn and starts its run.
-    fn write_prompt(
-        &self,
-        live: &mut Live,
-        content: Vec<Content>,
-        context: Option<PromptContext>,
-    ) -> Result<(), Error> {
-        let blocks = context.map_or_else(Vec::new, |context| context(!live.prompted));
-        live.send(protocol::user_message(&blocks, &content))?;
-        live.prompted = true;
+    fn write_prompt(&self, live: &mut Live, content: Vec<Content>) -> Result<(), Error> {
+        live.send(protocol::user_message(&content))?;
         live.turn = Some(Turn {
             content,
             held: None,
-            context: None,
         });
         live.run = Some(Run::default());
         self.emit(AgentEvent::RunStarted);
@@ -784,9 +730,9 @@ impl Shared {
         });
         self.emit(AgentEvent::RunSettled { aborted, error });
         if live.unrecorded
-            && let Some((draft, storage)) = self.draft()
+            && let Some((owned, storage)) = self.owned()
         {
-            match session::native(&storage, &draft.id) {
+            match session::native(&storage, &owned.id) {
                 Ok(Some(path)) => {
                     live.unrecorded = false;
                     self.record(path);
@@ -1063,7 +1009,7 @@ fn on_response(
                 let init = Init::parse(&response["response"]);
                 if !shared.spec.hooks.is_empty() && !init.hooks_applied {
                     let err = Error::Rejected(
-                        "claude didn't confirm it applied Draftmux's tool hooks, so it can't \
+                        "claude didn't confirm it applied the app's tool hooks, so it can't \
                          run safely; this version of Claude Code may be unsupported"
                             .into(),
                     );
@@ -1086,7 +1032,7 @@ fn on_response(
                 shared.emit(AgentEvent::Ready(init));
                 if let Some(turn) = live.turn.take() {
                     let tx = turn.held.expect("only a held turn precedes initialize");
-                    let _ = tx.send(shared.write_prompt(live, turn.content, turn.context));
+                    let _ = tx.send(shared.write_prompt(live, turn.content));
                 }
             }
             Err(err) => {
@@ -1121,7 +1067,7 @@ fn on_request(shared: &Arc<Shared>, live: &mut Live, frame: Value) -> Option<Def
         // An error response would let the tool run.
         "hook_callback" if hook.is_none() => Some(protocol::control_success(
             &id,
-            protocol::hook_deny("Draftmux has no hook with this id"),
+            protocol::hook_deny("the app has no hook with this id"),
         )),
         "hook_callback" => None,
         "mcp_message" if !shared.spec.mcp_servers.is_empty() => {
@@ -1169,7 +1115,7 @@ fn on_request(shared: &Arc<Shared>, live: &mut Live, frame: Value) -> Option<Def
             input: request["input"].clone(),
             tool_use_id: text("tool_use_id"),
             responder: responder(protocol::permission_deny(
-                "Draftmux didn't answer the permission request",
+                "the app didn't answer the permission request",
             )),
         }),
         Some(hook) => {
@@ -1181,7 +1127,7 @@ fn on_request(shared: &Arc<Shared>, live: &mut Live, frame: Value) -> Option<Def
                 input: input.clone(),
                 tool_use_id: text("tool_use_id"),
                 responder: responder(match event {
-                    HookEvent::PreToolUse => protocol::hook_deny("Draftmux didn't answer the hook"),
+                    HookEvent::PreToolUse => protocol::hook_deny("the app didn't answer the hook"),
                     HookEvent::PostToolUse | HookEvent::Stop => protocol::hook_continue(),
                 }),
             })

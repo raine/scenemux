@@ -1,6 +1,0 @@
----
-source: crates/markup/tests/slack.rs
-expression: "snapshot(\"**open _also `tick ~~tilde *one\\n\")"
----
-paragraph
-  "**open _also `tick ~~tilde *one"

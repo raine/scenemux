@@ -125,7 +125,6 @@ pub fn start(
         cwd: spec.root.clone(),
         agent_dir: agent_dir(&spec),
         context_files: true,
-        draft: None,
     };
     let (agent, events) = Agent::new(launch, Duration::from_secs(30 * 60), Duration::from_secs(30));
     let events = events
@@ -455,7 +454,6 @@ fn events_from(event: AgentEvent) -> Vec<contract::Event> {
                 } => E::ToolFinished {
                     id: tool_call_id,
                     result: tool_result(&result, is_error, duration_ms),
-                    draft_write: false,
                 },
                 _ => return Vec::new(),
             }

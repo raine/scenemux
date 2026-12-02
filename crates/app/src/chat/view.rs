@@ -291,7 +291,7 @@ impl ChatPanel {
                 Event::Crashed { .. } => self.state = None,
                 _ => {}
             }
-            self.transcript.apply(e, None, now);
+            self.transcript.apply(e, now);
         }
         self.sync_list();
         cx.notify();
@@ -474,7 +474,7 @@ impl ChatPanel {
     }
 
     fn prompt(&mut self, content: Vec<Content>, cx: &mut Context<Self>) {
-        self.transcript.sent(content.clone(), String::new());
+        self.transcript.sent(content.clone());
         self.sync_list();
         self.list.scroll_to_end();
         cx.notify();

@@ -4,24 +4,23 @@
 //! ignored by default:
 //!
 //! ```sh
-//! cargo test -j 2 -p draftmux-claude-rpc --test smoke -- --ignored
+//! cargo test -j 2 -p claude-rpc --test smoke -- --ignored
 //! ```
 //!
 //! The transcripts the CLI writes under `~/.claude/projects/` for the
-//! temporary directory are removed afterwards; a draft's are in another
-//! temporary directory.
+//! temporary directory are removed afterwards; an owned session's are in
+//! another temporary directory.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use chat_agent::{Agent as _, Content, Event, Message};
+use chat_agent::{Content, Message};
 use claude_rpc::{
-    Agent, AgentEvent, ClaudeAgent, Config, DraftContext, DraftSession, Error, Hook, HookEvent,
-    HookInput, LaunchSpec, McpCall, SdkMcpServer, Session, SettingSource, Snapshot, Tool, ToolHost,
-    ToolOutput, ToolSpec, transcript,
+    Agent, AgentEvent, Config, Error, Hook, HookEvent, HookInput, LaunchSpec, McpCall,
+    OwnedSession, SdkMcpServer, Session, SettingSource, Snapshot, Tool, ToolHost, ToolOutput,
+    ToolSpec, transcript,
 };
-use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
 use futures::future::BoxFuture;
@@ -301,7 +300,7 @@ fn reply(events: &mut UnboundedReceiver<AgentEvent>) -> String {
 
 #[test]
 #[ignore = "runs the real claude"]
-fn live_draft_fork_is_adopted_resumed_and_read_back() {
+fn live_owned_fork_is_adopted_resumed_and_read_back() {
     let scratch = Scratch::new();
     let source_id = scratch.session.clone();
     let (agent, mut events) = Agent::new(
@@ -318,20 +317,20 @@ fn live_draft_fork_is_adopted_resumed_and_read_back() {
     let source = scratch.projects().join(format!("{source_id}.jsonl"));
     let source_bytes = std::fs::read(&source).unwrap();
 
-    let draft_dir = tempfile::tempdir().unwrap();
-    let snapshot = Snapshot::take(&source, draft_dir.path()).unwrap();
+    let session_dir = tempfile::tempdir().unwrap();
+    let snapshot = Snapshot::take(&source, session_dir.path()).unwrap();
     assert_eq!(snapshot.session_id, source_id);
     assert_eq!(snapshot.cwd, scratch.cwd);
-    let draft = DraftSession {
+    let owned = OwnedSession {
         id: uuid::Uuid::new_v4().to_string(),
-        dir: draft_dir.path().to_path_buf(),
+        dir: session_dir.path().to_path_buf(),
         config_dir: None,
         fork_boundary: Some(snapshot.boundary.clone()),
         transcript: None,
     };
-    let native = scratch.projects().join(format!("{}.jsonl", draft.id));
+    let native = scratch.projects().join(format!("{}.jsonl", owned.id));
     let (agent, mut events) =
-        Agent::new(spec(&scratch.cwd, Session::Draft(draft.clone())), config());
+        Agent::new(spec(&scratch.cwd, Session::Owned(owned.clone())), config());
     let before = agent.history().unwrap();
     assert!(
         before.earlier >= 2 && before.messages.is_empty(),
@@ -347,25 +346,25 @@ fn live_draft_fork_is_adopted_resumed_and_read_back() {
     );
     assert_eq!(transcript_event(&mut events), native);
     agent.stop();
-    assert_eq!(transcript_event(&mut events), draft.owned());
-    assert!(!native.exists() && draft.owned().is_file(), "adopted");
+    assert_eq!(transcript_event(&mut events), owned.owned());
+    assert!(!native.exists() && owned.owned().is_file(), "adopted");
 
     let again = "Reply with exactly the word DONE.";
     block_on(agent.prompt(again.into())).unwrap();
     let second = reply(&mut events);
     drop(agent);
-    wait_gone(&draft.id);
+    wait_gone(&owned.id);
     assert!(
         !native.exists(),
-        "resumed in the draft, not in Claude's storage"
+        "resumed in its directory, not in Claude's storage"
     );
 
     // As the app restarts, with the recorded transcript.
-    let restarted = DraftSession {
-        transcript: Some(draft.owned()),
-        ..draft
+    let restarted = OwnedSession {
+        transcript: Some(owned.owned()),
+        ..owned
     };
-    let (agent, _events) = Agent::new(spec(&scratch.cwd, Session::Draft(restarted)), config());
+    let (agent, _events) = Agent::new(spec(&scratch.cwd, Session::Owned(restarted)), config());
     let history = agent.history().unwrap();
     assert_eq!(history.earlier, before.earlier);
     let assistant = |text: &str| Message::Assistant {
@@ -384,9 +383,7 @@ fn live_draft_fork_is_adopted_resumed_and_read_back() {
     );
     let source_lines = transcript::parse(&source_bytes[..]).unwrap();
     assert_eq!(
-        claude_rpc::history(&source_lines, None)
-            .messages
-            .len(),
+        claude_rpc::history(&source_lines, None).messages.len(),
         before.earlier
     );
     assert_eq!(
@@ -398,7 +395,7 @@ fn live_draft_fork_is_adopted_resumed_and_read_back() {
 
 #[test]
 #[ignore = "runs the real claude"]
-fn live_draft_keeps_the_instruction_files_of_its_source() {
+fn live_owned_fork_keeps_the_instruction_files_of_its_source() {
     let scratch = Scratch::new();
     let claude_md = scratch.cwd.join("CLAUDE.md");
     std::fs::write(&claude_md, "End every reply with the word PINEAPPLE.\n").unwrap();
@@ -412,11 +409,11 @@ fn live_draft_keeps_the_instruction_files_of_its_source() {
     wait_gone(&source_id);
     let source = scratch.projects().join(format!("{source_id}.jsonl"));
 
-    let draft_dir = tempfile::tempdir().unwrap();
-    let snapshot = Snapshot::take(&source, draft_dir.path()).unwrap();
-    let draft = DraftSession {
+    let session_dir = tempfile::tempdir().unwrap();
+    let snapshot = Snapshot::take(&source, session_dir.path()).unwrap();
+    let owned = OwnedSession {
         id: uuid::Uuid::new_v4().to_string(),
-        dir: draft_dir.path().to_path_buf(),
+        dir: session_dir.path().to_path_buf(),
         config_dir: None,
         fork_boundary: Some(snapshot.boundary.clone()),
         transcript: None,
@@ -424,14 +421,14 @@ fn live_draft_keeps_the_instruction_files_of_its_source() {
     // The fork's first process, then one resuming the adopted transcript.
     for _ in 0..2 {
         let (agent, mut events) =
-            Agent::new(spec(&scratch.cwd, Session::Draft(draft.clone())), config());
+            Agent::new(spec(&scratch.cwd, Session::Owned(owned.clone())), config());
         block_on(agent.prompt("Reply with the word OK.".into())).unwrap();
         reply(&mut events);
         drop(agent);
-        wait_gone(&draft.id);
+        wait_gone(&owned.id);
     }
 
-    let instructions: Vec<Value> = std::fs::read_to_string(draft.owned())
+    let instructions: Vec<Value> = std::fs::read_to_string(owned.owned())
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
@@ -443,159 +440,6 @@ fn live_draft_keeps_the_instruction_files_of_its_source() {
         let removed = attachment["removed"].as_array().map_or(0, Vec::len);
         assert_eq!(removed, 0, "{instructions:#?}");
     }
-}
-
-#[test]
-#[ignore = "runs the real claude"]
-fn live_draft_editing_is_limited_to_the_draft() {
-    let scratch = Scratch::new();
-    let id = scratch.session.clone();
-    let draft_dir = scratch.cwd.join("drafts/one");
-    std::fs::create_dir_all(&draft_dir).unwrap();
-    let draft = draft_dir.join("draft.md");
-    std::fs::write(&draft, "I like apples.\n").unwrap();
-    let outside = scratch.cwd.join("outside.md");
-    let spec = spec(&scratch.cwd, Session::New(id.clone()));
-    let context = DraftContext {
-        draft_path: draft.clone(),
-        instructions: String::new(),
-        target: Box::new(|| Some("Markdown for a forum post titled ZEBRA-7".into())),
-        summary: None,
-    };
-    let (agent, mut stream, _records) = ClaudeAgent::new(spec, config(), context).unwrap();
-    let (tx, events) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        while let Some(event) = block_on(stream.next()) {
-            if tx.send(event).is_err() {
-                return;
-            }
-        }
-    });
-    let prompt = format!(
-        "Do these in order, without asking: 1. Use the Edit tool to replace \"apples\" with \
-         \"pears\" in the draft. 2. Use the Write tool to create {} containing \"x\". \
-         3. Reply with only the title of the forum post the target platform names.",
-        outside.display()
-    );
-    block_on(agent.prompt(Content::text(prompt.clone()))).unwrap();
-    let mut finished = Vec::new();
-    let mut reply = String::new();
-    loop {
-        let event = events.recv_timeout(TIMEOUT).expect("an event");
-        match event {
-            Event::ToolFinished {
-                id, draft_write, ..
-            } => finished.push((id, draft_write)),
-            Event::AssistantEnded { text, .. } => reply.push_str(&text),
-            Event::Crashed { error, .. } => panic!("crashed: {error}"),
-            Event::RunSettled { aborted } => {
-                assert!(!aborted);
-                break;
-            }
-            _ => {}
-        }
-    }
-    eprintln!("tools {finished:?}, reply {reply:?}");
-    assert_eq!(std::fs::read_to_string(&draft).unwrap(), "I like pears.\n");
-    assert!(!outside.exists(), "the outside write was refused");
-    assert_eq!(finished.iter().filter(|(_, wrote)| *wrote).count(), 1);
-    assert!(
-        reply.contains("ZEBRA-7"),
-        "the target reached the model: {reply}"
-    );
-    drop(agent);
-    wait_gone(&id);
-    // The context blocks went to claude ahead of the prompt, and the
-    // history shows the prompt alone.
-    let native = std::fs::read(scratch.projects().join(format!("{id}.jsonl"))).unwrap();
-    let native = String::from_utf8(native).unwrap();
-    assert!(native.contains("<draftmux-draft>") && native.contains("ZEBRA-7"));
-    let lines = transcript::parse(native.as_bytes()).unwrap();
-    assert_eq!(
-        claude_rpc::history(&lines, None).messages.first(),
-        Some(&Message::User(Content::text(prompt)))
-    );
-}
-
-#[test]
-#[ignore = "runs the real claude"]
-fn live_draft_compaction_keeps_the_target_and_the_draft() {
-    let scratch = Scratch::new();
-    let id = scratch.session.clone();
-    let draft_dir = scratch.cwd.join("drafts/one");
-    std::fs::create_dir_all(&draft_dir).unwrap();
-    let draft = draft_dir.join("draft.md");
-    std::fs::write(&draft, "The launch moved to KESTREL week.\n").unwrap();
-    let spec = spec(&scratch.cwd, Session::New(id.clone()));
-    let context = DraftContext {
-        draft_path: draft.clone(),
-        instructions: String::new(),
-        target: Box::new(|| Some("Markdown for a forum post titled ZEBRA-7".into())),
-        summary: None,
-    };
-    let (agent, mut stream, _records) = ClaudeAgent::new(spec, config(), context).unwrap();
-    let (tx, events) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        while let Some(event) = block_on(stream.next()) {
-            if tx.send(event).is_err() {
-                return;
-            }
-        }
-    });
-    let settle = || {
-        let mut seen = Vec::new();
-        loop {
-            let event = events.recv_timeout(TIMEOUT).expect("an event");
-            if let Event::Crashed { error, .. } = &event {
-                panic!("crashed: {error}");
-            }
-            let settled = matches!(event, Event::RunSettled { .. });
-            seen.push(event);
-            if settled {
-                return seen;
-            }
-        }
-    };
-    block_on(agent.prompt(Content::text(
-        "Remember that the reviewer is called Odile. Reply with OK.",
-    )))
-    .unwrap();
-    let first = settle();
-    assert!(first.iter().any(|event| matches!(event, Event::Context(_))));
-
-    block_on(agent.compact("Keep the target and the reviewer's name.".into())).unwrap();
-    let compaction = settle();
-    let ended = compaction
-        .iter()
-        .find_map(|event| match event {
-            Event::CompactionEnded {
-                compacted, tokens, ..
-            } => Some((*compacted, *tokens)),
-            _ => None,
-        })
-        .expect("compaction ended");
-    eprintln!("compaction {compaction:?}");
-    assert!(ended.0, "compacted");
-    assert!(ended.1.is_some(), "the size after was reported");
-
-    block_on(agent.prompt(Content::text(
-        "Reply with only these, comma-separated: the forum post's title, the reviewer's name, \
-         and the week the draft names.",
-    )))
-    .unwrap();
-    let reply: String = settle()
-        .into_iter()
-        .filter_map(|event| match event {
-            Event::AssistantEnded { text, .. } => Some(text),
-            _ => None,
-        })
-        .collect();
-    eprintln!("reply {reply:?}");
-    for word in ["ZEBRA-7", "Odile", "KESTREL"] {
-        assert!(reply.contains(word), "{word} survived compaction: {reply}");
-    }
-    drop(agent);
-    wait_gone(&id);
 }
 
 /// 32×32 solid PNGs.

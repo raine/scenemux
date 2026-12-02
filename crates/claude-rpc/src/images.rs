@@ -1,15 +1,15 @@
 //! Images in tool results, such as screenshots the source agent read while
-//! working, are replaced with a short note in a draft's snapshot of its
-//! source. A message rarely needs them, yet every request carries them as
-//! base64. The `tool_use` before each result still names what was read, so
-//! the agent can read it again. Images the user attached stay, since the
-//! message may be about them. Claude Code's own copy in a line's
-//! `toolUseResult` isn't sent to the model and is left alone.
+//! working, are replaced with a short note in a fork's snapshot of its
+//! source. The forked conversation rarely needs them, yet every request
+//! carries them as base64. The `tool_use` before each result still names
+//! what was read, so the agent can read it again. Images the user attached
+//! stay, since the conversation may be about them. Claude Code's own copy in
+//! a line's `toolUseResult` isn't sent to the model and is left alone.
 
 use serde_json::Value;
 
 const NOTE: &str =
-    "[Image left out of the draft's copy of the session. Read it again if the message needs it.]";
+    "[Image left out of the forked copy of the session. Read it again if it's needed.]";
 
 /// `transcript` with images in tool results replaced by a note, and how
 /// many were replaced. Lines without such an image are kept byte for byte.

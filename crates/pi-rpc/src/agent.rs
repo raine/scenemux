@@ -1,10 +1,10 @@
-//! The pi process of one draft: started on demand, stopped when idle or
-//! switched away from, and replaced after a crash. Requests pi doesn't
+//! The pi process of one conversation: started on demand, stopped when
+//! idle or blurred, and replaced after a crash. Requests pi doesn't
 //! answer in time fail, so a stuck pi still goes idle.
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
@@ -21,16 +21,16 @@ use crate::protocol::{
     State, ThinkingLevel, ThinkingLevelsData,
 };
 
-/// Builds the base command for the pi executable. The app passes
-/// `move || shell_env.command(pi)` so pi runs with the login-shell
-/// environment; the agent adds arguments, cwd and the variables below.
+/// Builds the base command for the pi executable, with the environment and
+/// arguments the host wants, such as its login-shell environment and its
+/// own extensions; the agent adds pi's RPC arguments, the cwd and the
+/// profile.
 pub type CommandFactory = Arc<dyn Fn() -> Command + Send + Sync>;
 
 /// Everything needed to start a pi process.
 pub struct LaunchSpec {
     pub command: CommandFactory,
-    /// The pi session file (`PiSession::session_file` in storage for a
-    /// draft).
+    /// The pi session file.
     pub session_file: PathBuf,
     /// The working directory.
     pub cwd: PathBuf,
@@ -38,26 +38,11 @@ pub struct LaunchSpec {
     pub agent_dir: PathBuf,
     /// Off runs pi with `--no-context-files`.
     pub context_files: bool,
-    /// Runs the bundled extension in draft mode. Without it, pi runs with
-    /// only what `command` adds, such as a host's own `-e` extensions and
-    /// `--tools`.
-    pub draft: Option<DraftExtension>,
-}
-
-/// What the bundled extension needs to run pi on a draft.
-pub struct DraftExtension {
-    /// The bundled `pi-extension/draftmux.ts`.
-    pub extension: PathBuf,
-    pub draft_path: PathBuf,
-    pub instructions: Option<String>,
-    /// For a draft started from a summary, the message that carries it
-    /// (`chat_agent::summary_message`).
-    pub summary: Option<String>,
 }
 
 impl LaunchSpec {
-    /// `pi --mode rpc --session <file>`, and for a draft `-e <ext>` with the
-    /// environment the bundled extension reads (see `pi-extension/README.md`).
+    /// `pi --mode rpc --session <file>` in the working directory, with the
+    /// profile.
     fn command(&self) -> Command {
         let mut command = (self.command)();
         command
@@ -68,66 +53,20 @@ impl LaunchSpec {
         if !self.context_files {
             command.arg("--no-context-files");
         }
-        match &self.draft {
-            Some(draft) => draft_process(
-                &mut command,
-                &DraftProcess {
-                    extension: &draft.extension,
-                    cwd: &self.cwd,
-                    agent_dir: &self.agent_dir,
-                    draft_path: &draft.draft_path,
-                    instructions: draft.instructions.as_deref(),
-                    summary: draft.summary.as_deref(),
-                },
-            ),
-            None => {
-                command
-                    .current_dir(&self.cwd)
-                    .env("PI_CODING_AGENT_DIR", &self.agent_dir);
-            }
-        }
+        command
+            .current_dir(&self.cwd)
+            .env("PI_CODING_AGENT_DIR", &self.agent_dir);
         command
     }
 }
 
-/// What a pi process running in draft mode is told about its draft.
-pub(crate) struct DraftProcess<'a> {
-    pub extension: &'a Path,
-    pub cwd: &'a Path,
-    pub agent_dir: &'a Path,
-    pub draft_path: &'a Path,
-    pub instructions: Option<&'a str>,
-    pub summary: Option<&'a str>,
-}
-
-/// Adds `-e <ext>`, the cwd, the profile and the extension's environment.
-pub(crate) fn draft_process(command: &mut Command, draft: &DraftProcess) {
-    command
-        .arg("-e")
-        .arg(draft.extension)
-        .current_dir(draft.cwd)
-        .env("PI_CODING_AGENT_DIR", draft.agent_dir)
-        .env("DRAFTMUX_MODE", "draft")
-        .env("DRAFTMUX_DRAFT_PATH", draft.draft_path);
-    // The captured environment can carry values from a pi session the
-    // app was launched from.
-    match draft.instructions {
-        Some(instructions) => command.env("DRAFTMUX_INSTRUCTIONS", instructions),
-        None => command.env_remove("DRAFTMUX_INSTRUCTIONS"),
-    };
-    match draft.summary {
-        Some(summary) => command.env("DRAFTMUX_SUMMARY", summary),
-        None => command.env_remove("DRAFTMUX_SUMMARY"),
-    };
-    long_cache_retention(command);
-}
-
 /// Sets `PI_CACHE_RETENTION=long`, an hour rather than five minutes, unless
-/// `command` already sets a retention. Every pi process on a draft, its chat
-/// and its selection calls, runs with it, so each reads what the others
-/// cached: a request with the long retention doesn't read what a short one
-/// cached on Anthropic, and pi's OpenAI providers send the cache key only
-/// with it. A draft's requests come in bursts with longer pauses between.
+/// `command` already sets a retention. A chat's requests come in bursts
+/// with longer pauses between, which outlast the short retention. Every pi
+/// process on one conversation should run with it, so each reads what the
+/// others cached: a request with the long retention doesn't read what a
+/// short one cached on Anthropic, and pi's OpenAI providers send the cache
+/// key only with it.
 pub fn long_cache_retention(command: &mut Command) {
     if !command
         .get_envs()
@@ -197,17 +136,16 @@ impl std::error::Error for Error {}
 
 type Reply = Result<Option<Value>, Error>;
 
-/// One draft's pi process.
+/// The pi process of one conversation.
 ///
 /// No call blocks on pi: requests are queued to a writer thread, and a
 /// timer thread per process fails requests pi doesn't answer in time and
 /// stops pi once it has been idle for the idle timeout. Contract for the
 /// app:
 ///
-/// - Call [`Agent::focus`] when the draft is selected and [`Agent::blur`]
-///   when switching away. Requests start pi when it isn't running.
-/// - Flush the autosave before [`Agent::prompt`] so pi reads the editor
-///   text.
+/// - Call [`Agent::focus`] when the conversation is shown and
+///   [`Agent::blur`] when switching away. Requests start pi when it isn't
+///   running.
 /// - Dropping the agent stops pi.
 pub struct Agent {
     shared: Arc<Shared>,
@@ -385,7 +323,7 @@ impl Agent {
         (Self { shared }, rx)
     }
 
-    /// The draft was selected: start pi if it isn't running.
+    /// The conversation is shown: start pi if it isn't running.
     pub fn focus(&self) -> Result<(), Error> {
         let mut inner = self.shared.lock();
         let live = self.shared.ensure_live(&mut inner)?;
@@ -393,7 +331,7 @@ impl Agent {
         Ok(())
     }
 
-    /// The app switched to another draft: stop pi now if it is idle,
+    /// The conversation is no longer shown: stop pi now if it is idle,
     /// otherwise once the current turn settles.
     pub fn blur(&self) {
         let mut inner = self.shared.lock();
@@ -571,7 +509,7 @@ impl Agent {
         }
     }
 
-    /// The models of the draft's profile that have credentials.
+    /// The models of the profile that have credentials.
     pub fn get_available_models(
         &self,
     ) -> impl Future<Output = Result<Vec<Model>, Error>> + Send + use<> {

@@ -656,23 +656,11 @@ fn alerts_quotes_and_rich_copy_keep_document_semantics() {
         let before = markup::github::parse(input);
         let after = markup::github::parse(&out);
         assert_eq!(before, after);
-        assert_eq!(
-            markup::rich_text::pasted(&before),
-            markup::rich_text::pasted(&after)
-        );
-        assert_eq!(
-            markup::rich_text::html(&before),
-            markup::rich_text::html(&after)
-        );
-        assert_eq!(
-            markup::rich_text::rtf(&before),
-            markup::rich_text::rtf(&after)
-        );
     }
 }
 
 #[test]
-fn realistic_already_formatted_drafts_and_unsupported_regions() {
+fn realistic_already_formatted_documents_and_unsupported_regions() {
     for n in 0..24 {
         let input = format!(
             "# Fix issue {n}\n\nThanks @user! See #{n} and `snake_case`.\n\n- [x] Add tests\n- [ ] Review [the patch](https://example.com/{n})\n\n```rust\nlet  x = {n};\n```\n\n<details>\n<summary>Notes</summary>\n\nKeep &nbsp; and &#123; as written.\n\n</details>\n"

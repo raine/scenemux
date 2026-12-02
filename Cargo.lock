@@ -808,7 +808,6 @@ name = "claude-rpc"
 version = "0.1.0"
 dependencies = [
  "chat-agent",
- "chrono",
  "futures",
  "libc",
  "process",
@@ -2901,10 +2900,8 @@ name = "markup"
 version = "0.1.0"
 dependencies = [
  "comrak",
- "indexmap",
  "insta",
  "pulldown-cmark",
- "serde_yaml_ng",
  "syntect",
  "two-face",
  "unicode-width",
@@ -4631,19 +4628,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_yaml_ng"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
-dependencies = [
- "indexmap",
- "itoa",
- "ryu",
- "serde",
- "unsafe-libyaml",
-]
-
-[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5361,12 +5345,6 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
-
-[[package]]
-name = "unsafe-libyaml"
-version = "0.2.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "url"

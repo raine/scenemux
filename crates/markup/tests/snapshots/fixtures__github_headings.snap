@@ -28,7 +28,7 @@ heading 6
   "Sixth level"
 paragraph
   "Closing paragraph with a "
-  "link to the docs" -> https://github.com/raine/draftmux
+  "link to the docs" -> https://github.com/raine/scenemux
   " and "
   "old" strike
   " new text."

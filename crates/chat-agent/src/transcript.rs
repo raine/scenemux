@@ -1,11 +1,10 @@
-//! What the chat pane shows for one draft, built from its agent's events
-//! and history, independent of the UI.
+//! What the chat pane shows for one conversation, built from its agent's
+//! events and history, independent of the UI.
 
 use std::time::{Duration, Instant};
 
 use markup::Document;
 
-use crate::quote::{self, Quote};
 use crate::{Content, Event, Image, Message, Stop, ToolCall, ToolKind, ToolResult};
 
 /// Lines of tool output kept for the expanded row.
@@ -14,10 +13,9 @@ const MAX_OUTPUT_LINES: usize = 400;
 const COMPACTED: &str = "Earlier messages were compacted";
 
 pub enum Item {
-    /// The user's message, the selections and the images sent with it.
+    /// The user's message and the images sent with it.
     User {
         text: String,
-        quotes: Vec<Quote>,
         images: Vec<Image>,
     },
     Assistant {
@@ -31,8 +29,8 @@ pub enum Item {
         retry: Option<Retry>,
     },
     Notice(String),
-    /// The summary a draft's session started from instead of its source's
-    /// history, collapsed until the user expands it.
+    /// The summary a session started from instead of its source's history,
+    /// collapsed until the user expands it.
     Summary {
         text: String,
         expanded: bool,
@@ -56,8 +54,8 @@ pub struct Tool {
     pub output: String,
     /// The unified patch of a finished `edit`.
     pub patch: Option<String>,
-    /// Lines added and removed by an `edit` or `write`; removals of a
-    /// `write` are known only when the draft's previous text is.
+    /// Lines added and removed by an `edit` or `write`; a `write`'s
+    /// removals aren't known.
     pub stats: Option<(usize, Option<usize>)>,
     pub expanded: bool,
 }
@@ -79,7 +77,7 @@ pub enum ToolStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target<'a> {
     /// A path as the model wrote it, for the UI to show relative to the
-    /// draft's working directory.
+    /// agent's working directory.
     Path(&'a str),
     Text(&'a str),
 }
@@ -111,8 +109,6 @@ pub struct Transcript {
     /// settles.
     pending_error: Option<String>,
     streaming: Option<Stream>,
-    /// The draft's text before the agent's next write.
-    draft_text: Option<String>,
     /// The first item changed since [`Transcript::take_change`], for the
     /// list to remeasure from.
     changed_from: Option<usize>,
@@ -159,11 +155,9 @@ impl Transcript {
         self.touch(0);
     }
 
-    /// The user sent `prompt`; `draft_text` is the draft as saved for the
-    /// agent.
-    pub fn sent(&mut self, prompt: Vec<Content>, draft_text: String) {
+    /// The user sent `prompt`.
+    pub fn sent(&mut self, prompt: Vec<Content>) {
         self.busy = true;
-        self.draft_text = Some(draft_text);
         self.push(Item::user(&prompt));
         self.last_prompt = Some(prompt);
     }
@@ -246,9 +240,8 @@ impl Transcript {
         self.touch(index);
     }
 
-    /// Applies one agent event. `written` is the draft's new text when the
-    /// event is a draft write ([`Event::ToolFinished`] with `draft_write`).
-    pub fn apply(&mut self, event: &Event, written: Option<&str>, now: Instant) {
+    /// Applies one agent event.
+    pub fn apply(&mut self, event: &Event, now: Instant) {
         match event {
             Event::Ready(_) => {}
             Event::Crashed {
@@ -376,8 +369,7 @@ impl Transcript {
                     self.touch(index);
                 }
             }
-            Event::ToolFinished { id, result, .. } => {
-                let previous = written.and_then(|_| self.draft_text.as_deref().map(line_count));
+            Event::ToolFinished { id, result } => {
                 let Some((index, tool)) = self.tool(id) else {
                     return;
                 };
@@ -386,14 +378,6 @@ impl Transcript {
                     _ => None,
                 });
                 tool.finish(result, duration);
-                if matches!(tool.kind, ToolKind::Write { .. })
-                    && let Some((_, removed)) = &mut tool.stats
-                {
-                    *removed = previous;
-                }
-                if let Some(written) = written {
-                    self.draft_text = Some(written.to_owned());
-                }
                 self.touch(index);
             }
         }
@@ -433,14 +417,10 @@ impl Item {
         }
     }
 
-    /// The user's `prompt`, split into the message, its quotes and its
-    /// images.
+    /// The user's `prompt`, split into its text and its images.
     fn user(prompt: &[Content]) -> Self {
-        let prompt_text = crate::content_text(prompt);
-        let (quotes, text) = quote::parse(&prompt_text);
         Item::User {
-            text: text.to_owned(),
-            quotes,
+            text: crate::content_text(prompt),
             images: crate::content_images(prompt).cloned().collect(),
         }
     }
@@ -703,10 +683,10 @@ mod tests {
     fn compaction_shows_a_notice_and_takes_the_new_size() {
         let mut transcript = Transcript::default();
         let now = Instant::now();
-        transcript.apply(&Event::Context(84_000), None, now);
+        transcript.apply(&Event::Context(84_000), now);
         assert_eq!(transcript.context, Some(84_000));
         transcript.compact_requested();
-        transcript.apply(&Event::CompactionStarted, None, now);
+        transcript.apply(&Event::CompactionStarted, now);
         assert!(transcript.compacting);
         transcript.apply(
             &Event::CompactionEnded {
@@ -714,7 +694,6 @@ mod tests {
                 tokens: Some(9_000),
                 error: None,
             },
-            None,
             now,
         );
         assert!(!transcript.compacting);
@@ -733,7 +712,6 @@ mod tests {
                 tokens: None,
                 error: Some("Nothing to compact".into()),
             },
-            None,
             now,
         );
         transcript.compact_failed("Nothing to compact".into());
@@ -748,13 +726,9 @@ mod tests {
     #[test]
     fn running_tool_and_crash() {
         let mut transcript = Transcript::default();
-        transcript.sent(Content::text("go"), String::new());
+        transcript.sent(Content::text("go"));
         let now = Instant::now();
-        transcript.apply(
-            &Event::ToolStarted(bash("1", "git log\n--oneline")),
-            None,
-            now,
-        );
+        transcript.apply(&Event::ToolStarted(bash("1", "git log\n--oneline")), now);
         let Some(Item::Tool(tool)) = transcript.items.last() else {
             panic!()
         };
@@ -767,7 +741,6 @@ mod tests {
                 error: "pi exited".into(),
                 failed_prompt: Some(Content::text("go")),
             },
-            None,
             now,
         );
         assert!(!transcript.busy);
@@ -783,7 +756,7 @@ mod tests {
     #[test]
     fn assistant_error_waits_for_auto_retry() {
         let mut transcript = Transcript::default();
-        transcript.sent(Content::text("go"), String::new());
+        transcript.sent(Content::text("go"));
         let now = Instant::now();
         let error = || ended("", Stop::Error(Some("overloaded".into())));
         for event in [
@@ -799,7 +772,7 @@ mod tests {
             error(),
             Event::RunSettled { aborted: false },
         ] {
-            transcript.apply(&event, None, now);
+            transcript.apply(&event, now);
         }
         let failures: Vec<_> = transcript
             .items
@@ -819,7 +792,7 @@ mod tests {
     #[test]
     fn aborted_message_fails_once_when_the_run_settles() {
         let mut transcript = Transcript::default();
-        transcript.sent(Content::text("go"), String::new());
+        transcript.sent(Content::text("go"));
         let now = Instant::now();
         for event in [
             Event::RunStarted,
@@ -827,10 +800,10 @@ mod tests {
             Event::AssistantText("Partial".into()),
             ended("Partial", Stop::Aborted),
         ] {
-            transcript.apply(&event, None, now);
+            transcript.apply(&event, now);
         }
         assert_eq!(transcript.items.len(), 2);
-        transcript.apply(&Event::RunSettled { aborted: true }, None, now);
+        transcript.apply(&Event::RunSettled { aborted: true }, now);
         assert!(matches!(
             &transcript.items[..],
             [_, Item::Assistant { .. }, Item::Failure { error: None, .. }]
@@ -840,7 +813,7 @@ mod tests {
     #[test]
     fn assistant_row_waits_for_text() {
         let mut transcript = Transcript::default();
-        transcript.sent(Content::text("go"), String::new());
+        transcript.sent(Content::text("go"));
         transcript.take_change(0);
         let now = Instant::now();
 
@@ -852,17 +825,17 @@ mod tests {
             Event::AssistantText("\n".into()),
             ended("", Stop::Completed),
         ] {
-            transcript.apply(&event, None, now);
+            transcript.apply(&event, now);
             assert_eq!(transcript.items.len(), 1);
             assert_eq!(transcript.take_change(1), None);
         }
         assert!(transcript.busy);
 
         // The reply's row appears with its first text.
-        transcript.apply(&Event::AssistantStarted, None, now);
+        transcript.apply(&Event::AssistantStarted, now);
         assert_eq!(transcript.items.len(), 1);
-        transcript.apply(&Event::AssistantText("Do".into()), None, now);
-        transcript.apply(&Event::AssistantText("ne.".into()), None, now);
+        transcript.apply(&Event::AssistantText("Do".into()), now);
+        transcript.apply(&Event::AssistantText("ne.".into()), now);
         assert_eq!(transcript.take_change(1), Some(1));
         assert!(
             matches!(&transcript.items[..], [Item::User { .. }, Item::Assistant { doc }] if *doc == markup::github::parse("Done."))
@@ -870,11 +843,11 @@ mod tests {
     }
 
     #[test]
-    fn write_stats_count_the_previous_draft_only_for_a_draft_write() {
+    fn write_stats_count_the_written_lines() {
         let write = |id: &str| ToolCall {
             id: id.into(),
             kind: ToolKind::Write {
-                path: "draft.md".into(),
+                path: "notes.md".into(),
                 content: "a\nb\nc\n".into(),
             },
         };
@@ -886,15 +859,12 @@ mod tests {
                 duration: None,
                 patch: None,
             },
-            draft_write: true,
         };
         let mut transcript = Transcript::default();
-        transcript.sent(Content::text("go"), "one\n".into());
+        transcript.sent(Content::text("go"));
         let now = Instant::now();
-        transcript.apply(&Event::ToolStarted(write("1")), None, now);
-        transcript.apply(&finished("1"), Some("a\nb\nc\n"), now);
-        transcript.apply(&Event::ToolStarted(write("2")), None, now);
-        transcript.apply(&finished("2"), None, now);
+        transcript.apply(&Event::ToolStarted(write("1")), now);
+        transcript.apply(&finished("1"), now);
         let stats: Vec<_> = transcript
             .items
             .iter()
@@ -903,7 +873,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(stats, [(3, Some(1)), (3, None)]);
+        assert_eq!(stats, [(3, None)]);
     }
 
     #[test]
@@ -916,7 +886,7 @@ mod tests {
                 tool_calls: vec![ToolCall {
                     id: "t1".into(),
                     kind: ToolKind::Edit {
-                        path: "draft.md".into(),
+                        path: "notes.md".into(),
                     },
                 }],
                 stop: Stop::Completed,
@@ -950,7 +920,7 @@ mod tests {
         ];
         let items = history(&messages);
         assert!(
-            matches!(&items[0], Item::User { text, quotes, .. } if text == "shorter" && quotes.is_empty())
+            matches!(&items[0], Item::User { text, images } if text == "shorter" && images.is_empty())
         );
         let Item::Tool(edit) = &items[1] else {
             panic!()
@@ -984,27 +954,26 @@ mod tests {
     }
 
     #[test]
-    fn quoted_prompts_show_the_message_and_retry_the_whole_prompt() {
-        let draft = "one\ntwo\nthree";
-        let quote = Quote::new(draft, 4..7).unwrap();
-        let prompt = Content::text(quote::prompt("shorter", std::slice::from_ref(&quote)));
-        let is_quoted = |item: &Item| matches!(item, Item::User { text, quotes, .. } if text == "shorter" && *quotes == [quote.clone()]);
+    fn an_echoed_prompt_shows_once_and_retries_the_whole_prompt() {
+        let prompt = Content::text("one\n\nshorter");
+        let is_prompt =
+            |item: &Item| matches!(item, Item::User { text, .. } if text == "one\n\nshorter");
 
         let mut transcript = Transcript::default();
-        transcript.sent(prompt.clone(), draft.into());
+        transcript.sent(prompt.clone());
         for event in [
             Event::RunStarted,
             Event::UserMessage(prompt.clone()),
             Event::RunSettled { aborted: true },
         ] {
-            transcript.apply(&event, None, Instant::now());
+            transcript.apply(&event, Instant::now());
         }
         // The echo of the prompt adds no second bubble.
-        assert!(matches!(&transcript.items[..], [user, Item::Failure { .. }] if is_quoted(user)));
+        assert!(matches!(&transcript.items[..], [user, Item::Failure { .. }] if is_prompt(user)));
         assert_eq!(transcript.retry_at(1), Some(&Retry::Prompt(prompt.clone())));
 
         let items = history(&[Message::User(prompt)]);
-        assert!(matches!(&items[..], [user] if is_quoted(user)));
+        assert!(matches!(&items[..], [user] if is_prompt(user)));
     }
 
     #[test]
@@ -1022,7 +991,7 @@ mod tests {
         assert!(transcript.items.is_empty());
         assert_eq!(transcript.take_change(1), Some(0));
         // Only a history failure is removed.
-        transcript.sent(Content::text("go"), String::new());
+        transcript.sent(Content::text("go"));
         transcript.send_failed("no reply".into());
         transcript.retrying_history();
         assert_eq!(transcript.items.len(), 2);
@@ -1033,7 +1002,7 @@ mod tests {
         // The prompt went out after the history request, so a new request
         // would return it too.
         let mut transcript = Transcript::default();
-        transcript.sent(Content::text("go"), String::new());
+        transcript.sent(Content::text("go"));
         transcript.history_failed("pi timed out");
         assert_eq!(transcript.retry_at(1), None);
         transcript.handled();
@@ -1041,7 +1010,7 @@ mod tests {
 
         let mut transcript = Transcript::default();
         transcript.history_failed("pi timed out");
-        transcript.sent(Content::text("go"), String::new());
+        transcript.sent(Content::text("go"));
         assert_eq!(transcript.retry_at(0), None);
     }
 }

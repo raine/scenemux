@@ -134,7 +134,7 @@ assistant: Done: lib.rs changed. []
 #[test]
 fn a_fork_shows_its_own_turns_after_the_source() {
     // Claude answered the source's unanswered call and added "No response
-    // requested." when it forked; neither is the draft's.
+    // requested." when it forked; neither is the fork's own.
     assert_eq!(
         render(&read(FORK, Some(FORK_BOUNDARY))),
         "earlier 2
@@ -170,28 +170,6 @@ fn a_cut_off_last_line_is_left_out() {
 }
 
 #[test]
-fn the_context_ahead_of_a_prompt_is_left_out() {
-    let user = serde_json::json!({"parentUuid": null, "isSidechain": false, "type": "user",
-        "uuid": "u1", "sessionId": "s", "message": {"role": "user", "content": [
-            {"type": "text", "text": "<draftmux-instructions>\nDraft file: /d/draft.md\n</draftmux-instructions>"},
-            {"type": "text", "text": "<draftmux-context>\nTarget platform: Slack\n</draftmux-context>"},
-            {"type": "text", "text": "<draftmux-draft>\nHello\n</draftmux-draft>"},
-            {"type": "text", "text": "Shorten it"}]}});
-    let assistant = serde_json::json!({"parentUuid": "u1", "isSidechain": false,
-        "type": "assistant", "uuid": "a1", "sessionId": "s", "message": {"id": "m1",
-            "role": "assistant", "content": [{"type": "text", "text": "Done."}],
-            "stop_reason": "end_turn"}});
-    let bytes = format!("{user}\n{assistant}\n");
-    assert_eq!(
-        render(&read(bytes.as_bytes(), None)),
-        "earlier 0
-user: Shorten it
-assistant: Done. []
-"
-    );
-}
-
-#[test]
 fn context_is_the_latest_usage_or_what_compaction_left() {
     let user =
         r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"hi"}}"#;
@@ -210,7 +188,6 @@ fn prompt_images_are_kept_and_stop_hook_feedback_is_left_out() {
     // feedback of a Stop hook that blocked, which Claude marks as meta.
     let user = serde_json::json!({"parentUuid": null, "isSidechain": false, "type": "user",
         "uuid": "u1", "sessionId": "s", "message": {"role": "user", "content": [
-            {"type": "text", "text": "<draftmux-context>\nTarget platform: Slack\n</draftmux-context>"},
             {"type": "text", "text": "What colour is this?"},
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBOR"}}]}});
     let assistant = serde_json::json!({"parentUuid": "u1", "isSidechain": false,

@@ -1,4 +1,4 @@
-//! Reading source maps in tests: each target's mapped parse, the text of
+//! Reading source maps in tests: the mapped GitHub parse, the text of
 //! every node, and the check that every piece is the source it claims.
 
 #![allow(dead_code)]
@@ -7,69 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use markup::source_map::{Fragment, Node, SourceMap};
-use markup::{Block, Document, Span, frontmatter, github, plain, rich_text, slack};
-
-/// What a mapped parse is for: a preview target, or what Slack posts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    Github,
-    Slack,
-    /// [`slack::posted_mapped`] of the Slack parse.
-    Posted,
-    Rich,
-    Plain,
-}
-
-pub const TARGETS: [Target; 5] = [
-    Target::Github,
-    Target::Slack,
-    Target::Posted,
-    Target::Rich,
-    Target::Plain,
-];
-
-impl Target {
-    /// `source` parsed and mapped for this target.
-    pub fn mapped(self, source: &str) -> (Document, SourceMap) {
-        match self {
-            Target::Github => github::parse_mapped(source),
-            Target::Slack => slack::parse_mapped(source),
-            Target::Posted => {
-                let (doc, map) = slack::parse_mapped(source);
-                let (posted, map) = slack::posted_mapped(&doc, &map);
-                let blocks = posted.into_iter().map(|(block, _)| block).collect();
-                (Document { blocks }, map)
-            }
-            Target::Rich => {
-                let (doc, map) = github::parse_mapped(source);
-                rich_text::pasted_mapped(&doc, &map)
-            }
-            Target::Plain => plain::parse_mapped(source),
-        }
-    }
-
-    /// `source` parsed for this target without a map.
-    pub fn parse(self, source: &str) -> Document {
-        match self {
-            Target::Github => github::parse(source),
-            Target::Slack => slack::parse(source),
-            Target::Posted => Document {
-                blocks: slack::posted(&slack::parse(source))
-                    .into_iter()
-                    .map(|(block, _)| block)
-                    .collect(),
-            },
-            Target::Rich => rich_text::pasted(&github::parse(source)),
-            Target::Plain => plain::parse(source),
-        }
-    }
-
-    /// Whether the target adds text with no source: an alert's label, a
-    /// task's box, list markers or a table's layout.
-    fn adds_text(self) -> bool {
-        matches!(self, Target::Rich | Target::Posted)
-    }
-}
+use markup::{Block, Document, Span, github};
 
 /// The text of a node: its spans' text, or a code or HTML block's string.
 pub fn spans_text(spans: &[Span]) -> String {
@@ -134,10 +72,9 @@ pub fn text_at(doc: &Document, map: &SourceMap, path: &[usize]) -> String {
         .unwrap_or_else(|| panic!("no text at {path:?}"))
 }
 
-/// What `locate` finds for `range` on `target`, as each fragment's path
-/// and text.
-pub fn shown(target: Target, source: &str, range: Range<usize>) -> Vec<(Vec<usize>, String)> {
-    let (doc, map) = target.mapped(source);
+/// What `locate` finds for `range`, as each fragment's path and text.
+pub fn shown(source: &str, range: Range<usize>) -> Vec<(Vec<usize>, String)> {
+    let (doc, map) = github::parse_mapped(source);
     map.locate(range)
         .into_iter()
         .map(|Fragment { path, text }| {
@@ -187,41 +124,36 @@ fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The markdown fixtures of this crate and the review fixtures, by name:
-/// each file whole, and its body after any frontmatter as the preview
-/// parses it.
+/// The markdown fixtures of this crate and the review fixtures, by name.
 pub fn corpus() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     markdown_files(&root.join("tests/fixtures"), &mut files);
     markdown_files(&root.join("tests/review"), &mut files);
     files.sort();
-    assert!(files.len() > 100, "{} fixtures", files.len());
+    assert!(files.len() > 80, "{} fixtures", files.len());
     let mut out = Vec::new();
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
         let name = file.strip_prefix(root).unwrap().display().to_string();
-        let body = frontmatter::parse(&text).body.to_owned();
-        out.push((format!("{name} (body)"), body));
         out.push((name, text));
     }
     out
 }
 
-/// Checks the map of `source` on `target`: the mapped document is the
-/// unmapped one, pieces follow each other inside their node's text and
-/// block, and every exact piece's source is its text. Pieces cover each
-/// node's text, except text the target adds, which must be one of the
-/// texts it can add. Returns how many pieces were checked.
-pub fn check(target: Target, name: &str, source: &str, failures: &mut Vec<String>) -> usize {
-    let (doc, map) = target.mapped(source);
-    assert_eq!(doc, target.parse(source), "{target:?} {name}");
+/// Checks the map of `source`: the mapped document is the unmapped one,
+/// pieces follow each other inside their node's text and block, every
+/// exact piece's source is its text, and pieces cover each node's text.
+/// Returns how many pieces were checked.
+pub fn check(name: &str, source: &str, failures: &mut Vec<String>) -> usize {
+    let (doc, map) = github::parse_mapped(source);
+    assert_eq!(doc, github::parse(source), "{name}");
     let mut nodes = Vec::new();
     texts(&doc.blocks, &map.blocks, &mut Vec::new(), &mut nodes);
     let mut checked = 0;
     for (path, text) in nodes {
         let node = map.node(&path);
-        let at = format!("{target:?} {name} {path:?}");
+        let at = format!("{name} {path:?}");
         let mut gaps = Vec::new();
         let mut covered = 0;
         for piece in &node.pieces {
@@ -259,25 +191,8 @@ pub fn check(target: Target, name: &str, source: &str, failures: &mut Vec<String
             gaps.push(text[covered..].to_owned());
         }
         for gap in gaps {
-            if !target.adds_text() || !added(target, &gap) {
-                failures.push(format!("{at}: {gap:?} of {text:?} has no piece"));
-            }
+            failures.push(format!("{at}: {gap:?} of {text:?} has no piece"));
         }
     }
     checked
-}
-
-/// Whether `gap` is text `target` adds.
-fn added(target: Target, gap: &str) -> bool {
-    match target {
-        Target::Rich => {
-            ["Note", "Tip", "Important", "Warning", "Caution", "☐ ", "☑ "].contains(&gap)
-        }
-        // List markers and their indentation, line ends, and a table's
-        // padding, separators and rule.
-        Target::Posted => gap
-            .chars()
-            .all(|c| c.is_ascii_digit() || " \n•.-+|".contains(c)),
-        _ => false,
-    }
 }

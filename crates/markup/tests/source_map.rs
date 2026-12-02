@@ -1,6 +1,5 @@
 //! Source maps of the GitHub parse: every exact piece is its source, and
-//! a change in the source finds the rendered text that shows it. The
-//! corpus check covers every target.
+//! a change in the source finds the rendered text that shows it.
 
 use std::ops::Range;
 use std::path::Path;
@@ -10,11 +9,11 @@ use markup::source_map::Fragment;
 
 mod maps;
 
-use maps::{Target, check, corpus, range_of, review_pairs};
+use maps::{check, corpus, range_of, review_pairs};
 
 /// What `locate` finds for `range` in the GitHub parse.
 fn shown(source: &str, range: Range<usize>) -> Vec<(Vec<usize>, String)> {
-    maps::shown(Target::Github, source, range)
+    maps::shown(source, range)
 }
 
 const REVIEW: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/review");
@@ -31,23 +30,11 @@ const SYNTAX_EDITS: [&str; 4] = [
 #[test]
 fn every_text_piece_reproduces_its_literal() {
     let mut failures = Vec::new();
-    let mut checked = Vec::new();
-    for target in maps::TARGETS {
-        let mut count = 0;
-        for (name, source) in corpus() {
-            count += check(target, &name, &source, &mut failures);
-            // Slack and plain text read `\r\n` as `\n`; their maps point
-            // back at both bytes.
-            if matches!(target, Target::Slack | Target::Posted | Target::Plain) {
-                let crlf = source.replace('\n', "\r\n");
-                count += check(target, &format!("{name} (crlf)"), &crlf, &mut failures);
-            }
-        }
-        checked.push((target, count));
+    let mut count = 0;
+    for (name, source) in corpus() {
+        count += check(&name, &source, &mut failures);
     }
-    for (target, count) in checked {
-        assert!(count > 1000, "{target:?}: {count} pieces");
-    }
+    assert!(count > 400, "{count} pieces");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -364,37 +351,4 @@ fn a_wrapped_code_span_maps_exactly_around_its_line_end() {
     );
     // The line end and the next line's indentation render as one space.
     assert_eq!(shown(source, range_of(source, "\n ")), [(item, " ".into())]);
-}
-
-#[test]
-fn frontmatter_ranges_map_to_fields() {
-    let text =
-        "---\nto: a@example.com\n# who else\ncc:\nsubject: |-\n  First\n\n  second\n---\nBody\n";
-    let (draft, map) = markup::frontmatter::parse_mapped(text);
-    let keys: Vec<_> = draft.fields.keys().map(String::as_str).collect();
-    assert_eq!(keys, ["to", "cc", "subject"]);
-    let field = |needle: &str| map.locate(range_of(text, needle));
-    assert_eq!(field("example"), [0]);
-    // A block scalar's lines, a blank one included, belong to its key.
-    assert_eq!(field("First"), [2]);
-    assert_eq!(field("second"), [2]);
-    assert_eq!(field("cc:\nsubject"), [1, 2]);
-    // Between fields, a change shows on the field before it.
-    assert_eq!(field("# who"), [0]);
-    // A point at a line's start belongs to the field ending before it.
-    let cc = range_of(text, "cc").start;
-    assert_eq!(map.locate(cc..cc), [1]);
-    // The delimiters show on the nearest field.
-    assert_eq!(map.locate(0..3), [0]);
-    assert_eq!(field("---\nBody"), [2]);
-    // The body isn't in a field.
-    assert_eq!(map.end, draft.body_offset);
-    assert_eq!(field("Body"), []);
-    // Lines that aren't one per field map every field to the whole block.
-    let flow = "---\n{a: 1, b: 2}\n---\n";
-    let (draft, map) = markup::frontmatter::parse_mapped(flow);
-    assert_eq!(draft.fields.len(), 2);
-    assert_eq!(map.locate(range_of(flow, "2")), [0, 1]);
-    // Without fields there is nothing to show.
-    assert_eq!(markup::frontmatter::parse_mapped("Body").1.locate(0..4), []);
 }

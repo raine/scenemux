@@ -1,23 +1,15 @@
-//! Platform-neutral block tree for message bodies.
+//! A block tree for Markdown text, such as a chat message.
 //!
-//! Each target syntax (GitHub markdown, Markdown with Slack's line rules,
-//! plain text) parses into the same [`Document`]; renderers and exporters
-//! read the tree without knowing which syntax it came from. The tree holds
-//! structure and semantics only, no colors, sizes or fonts.
+//! [`github`] parses GitHub-flavored Markdown into a [`Document`], which a
+//! renderer reads without knowing the syntax. The tree holds structure and
+//! semantics only, no colors, sizes or fonts. [`format`] prints Markdown
+//! back in a normalized layout, and [`highlight`] classifies the tokens of
+//! fenced code.
 
-mod emoji;
 pub mod format;
-pub mod frontmatter;
-pub use emoji::replace_shortcodes;
 pub mod github;
 pub mod highlight;
-pub mod plain;
-pub mod rich;
-pub mod rich_text;
-mod shiki;
-pub mod slack;
 pub mod source_map;
-pub mod texty;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {
@@ -39,8 +31,7 @@ pub enum Block {
         blocks: Vec<Block>,
     },
     Code {
-        /// First word of the fence info string, if any; in Slack, the word
-        /// alone on the opening fence's line, as written.
+        /// First word of the fence info string, if any.
         lang: Option<String>,
         /// The code without a trailing newline.
         text: String,

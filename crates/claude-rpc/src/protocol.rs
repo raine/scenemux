@@ -88,23 +88,21 @@ pub(crate) fn control_error(id: &str, error: &str) -> String {
     }))
 }
 
-/// A user message: `content` after the `context` blocks. Text alone is
-/// sent as a string.
-pub(crate) fn user_message(context: &[String], content: &[Content]) -> String {
+/// A user message of `content`. Text alone is sent as a string.
+pub(crate) fn user_message(content: &[Content]) -> String {
     let content = match content {
-        [Content::Text(text)] if context.is_empty() => json!(text),
+        [Content::Text(text)] => json!(text),
         content => {
-            let blocks: Vec<Value> = context
+            let blocks: Vec<Value> = content
                 .iter()
-                .map(|text| json!({"type": "text", "text": text}))
-                .chain(content.iter().map(|part| match part {
+                .map(|part| match part {
                     Content::Text(text) => json!({"type": "text", "text": text}),
                     Content::Image(image) => json!({"type": "image", "source": {
                         "type": "base64",
                         "media_type": image.media_type,
                         "data": image.data,
                     }}),
-                }))
+                })
                 .collect();
             json!(blocks)
         }
@@ -157,7 +155,7 @@ pub(crate) fn hook_deny(reason: &str) -> Value {
 
 /// The callback id of `LaunchSpec::hooks[index]`.
 pub(crate) fn hook_id(index: usize) -> String {
-    format!("draftmux_hook_{index}")
+    format!("claude_rpc_hook_{index}")
 }
 
 /// The `hooks` field of `initialize`: each event's matchers, in order.
@@ -272,26 +270,15 @@ mod tests {
         assert_eq!(
             registered,
             json!({
-                "PreToolUse": [{"hookCallbackIds": ["draftmux_hook_0"], "timeout": 5}],
+                "PreToolUse": [{"hookCallbackIds": ["claude_rpc_hook_0"], "timeout": 5}],
                 "PostToolUse": [
-                    {"hookCallbackIds": ["draftmux_hook_1"], "matcher": "Edit|Write",
+                    {"hookCallbackIds": ["claude_rpc_hook_1"], "matcher": "Edit|Write",
                      "timeout": 5, "onFailure": "continue"},
-                    {"hookCallbackIds": ["draftmux_hook_3"], "matcher": "Bash", "timeout": 5},
+                    {"hookCallbackIds": ["claude_rpc_hook_3"], "matcher": "Bash", "timeout": 5},
                 ],
-                "Stop": [{"hookCallbackIds": ["draftmux_hook_2"], "timeout": 5,
+                "Stop": [{"hookCallbackIds": ["claude_rpc_hook_2"], "timeout": 5,
                           "onFailure": "block"}],
             })
-        );
-        // Draftmux's own hook, as sent before hooks took events.
-        let draft = hooks(&[Hook {
-            event: HookEvent::PreToolUse,
-            matcher: None,
-            timeout: Some(30),
-            on_failure: None,
-        }]);
-        assert_eq!(
-            draft.to_string(),
-            r#"{"PreToolUse":[{"hookCallbackIds":["draftmux_hook_0"],"timeout":30}]}"#
         );
     }
 
@@ -310,15 +297,11 @@ mod tests {
 
     #[test]
     fn user_messages_carry_text_and_images_in_order() {
-        let line = |context: &[String], content: &[Content]| -> Value {
-            serde_json::from_str(&user_message(context, content)).unwrap()
+        let line = |content: &[Content]| -> Value {
+            serde_json::from_str(&user_message(content)).unwrap()
         };
         let text = Content::text("hi");
-        assert_eq!(line(&[], &text)["message"]["content"], json!("hi"));
-        assert_eq!(
-            line(&["<ctx>".into()], &text)["message"]["content"],
-            json!([{"type": "text", "text": "<ctx>"}, {"type": "text", "text": "hi"}])
-        );
+        assert_eq!(line(&text)["message"]["content"], json!("hi"));
         let image = Content::Image(chat_agent::Image {
             media_type: "image/png".into(),
             data: "iVBOR".into(),
@@ -329,7 +312,7 @@ mod tests {
             Content::Text("and".into()),
         ];
         assert_eq!(
-            line(&[], &content)["message"]["content"],
+            line(&content)["message"]["content"],
             json!([
                 {"type": "text", "text": "look"},
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png",

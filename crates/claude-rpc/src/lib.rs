@@ -1,12 +1,11 @@
 //! Client and process manager for Claude Code's stream-json mode.
 //!
-//! Each draft owns one `claude` process, driven through [`Agent`]: JSONL
-//! user messages and control requests on stdin; conversation frames,
-//! control responses and incoming callbacks on stdout. The process starts
-//! when the draft is focused or first used and stops when idle or switched
-//! away from. A crash is reported as [`AgentEvent::Crashed`] and the next
-//! request starts a new process, which continues the session named in the
-//! [`LaunchSpec`].
+//! An [`Agent`] owns one `claude` process at a time: JSONL user messages
+//! and control requests on stdin; conversation frames, control responses
+//! and incoming callbacks on stdout. The process starts when the agent is
+//! focused or first used and stops when idle or blurred. A crash is
+//! reported as [`AgentEvent::Crashed`] and the next request starts a new
+//! process, which continues the session named in the [`LaunchSpec`].
 //!
 //! The protocol follows Claude Code 2.1.293 as observed, with the official
 //! Python Agent SDK's `query.py` as reference:
@@ -23,39 +22,32 @@
 //!   `--mcp-config` alone and served through `mcp_message` control
 //!   requests, which start before `initialize` is answered.
 //!
-//! [`ClaudeAgent`] keeps a draft's agent to Draftmux's rules. A host with
-//! rules of its own drives [`Agent`] directly: its [`LaunchSpec`] picks the
-//! working directory, tools, settings, system prompt, hooks and MCP
-//! servers, and the host answers the callbacks.
-//!
-//! [`Oneshot`] runs one-off requests, such as selection actions, on a copy
-//! of a draft's conversation.
+//! The host's [`LaunchSpec`] picks the working directory, tools, settings,
+//! system prompt, session, hooks and MCP servers, and the host answers the
+//! callbacks. An [`OwnedSession`] keeps the conversation's transcript in a
+//! directory of the host's, and a [`Snapshot`] of another session's
+//! transcript lets it start as a fork of that conversation.
 //!
 //! The crate doesn't depend on gpui: requests return futures and events
 //! arrive on a `futures` channel, both usable from gpui's executors.
 
 mod agent;
 mod connection;
-mod contract;
 mod history;
 mod images;
 mod instructions;
 mod launch;
 mod mcp;
-mod oneshot;
-mod policy;
 mod protocol;
 mod session;
 pub mod transcript;
 
 pub use agent::{Agent, AgentEvent, Config, Error, HookInput, HookRequest, PermissionRequest};
-pub use contract::{ClaudeAgent, DraftContext, Record, instructions_block};
 pub use history::history;
 pub use launch::{
     Hook, HookEvent, LaunchSpec, OnFailure, Session, SettingSource, Tool, check_version,
     version_command,
 };
 pub use mcp::{McpCall, SdkMcpServer, ToolHost, ToolOutput, ToolSpec, tool_name};
-pub use oneshot::{Oneshot, Reply};
 pub use protocol::{Init, ModelInfo};
-pub use session::{DraftSession, Missing, Snapshot};
+pub use session::{Missing, OwnedSession, Snapshot};

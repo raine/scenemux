@@ -1,4 +1,4 @@
-//! The `claude` command line and environment of a draft's process.
+//! The `claude` command line and environment of an agent's process.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::instructions;
 use crate::mcp::{self, SdkMcpServer};
-use crate::session::{DraftSession, Start};
+use crate::session::{OwnedSession, Start};
 
 /// Variables passed through from [`LaunchSpec::env`]. Everything else is
 /// dropped: an app started from a Claude Code session inherits variables
@@ -68,8 +68,8 @@ pub(crate) fn clean_command(program: &Path, env: &[(OsString, OsString)]) -> Com
 pub fn check_version(program: &Path, output: &str) -> Result<String, String> {
     supported(output.trim()).map_err(|found| {
         format!(
-            "Draftmux needs Claude Code {} or later; {} reports {found}. Update Claude Code, \
-             then restart Draftmux.",
+            "Claude Code {} or later is required; {} reports {found}. Update Claude Code, \
+             then restart the app.",
             MIN_VERSION.map(|n| n.to_string()).join("."),
             program.display(),
         )
@@ -170,7 +170,7 @@ pub(crate) fn apply_login(command: &mut Command, config_dir: &Path) {
     }
 }
 
-/// Everything needed to start a draft's `claude` process.
+/// Everything needed to start an agent's `claude` process.
 pub struct LaunchSpec {
     /// The `claude` executable itself. A shell alias can add flags such as
     /// `--dangerously-skip-permissions`, so resolve the binary's path.
@@ -179,7 +179,7 @@ pub struct LaunchSpec {
     /// The environment to take allowlisted variables from, such as the
     /// login-shell environment. `LANG` and `LC_*` are kept with the basics.
     pub env: Vec<(OsString, OsString)>,
-    /// Variables set as given. A [`Session::Draft`] sets or unsets
+    /// Variables set as given. A [`Session::Owned`] sets or unsets
     /// `CLAUDE_CONFIG_DIR` from its own `config_dir`.
     pub extra_env: Vec<(OsString, OsString)>,
     /// The model of the first process. A successful [`Agent::set_model`]
@@ -224,7 +224,7 @@ pub struct LaunchSpec {
     pub system_prompt: Option<String>,
 }
 
-/// The tools a draft's agent may get. Task and background shells are left
+/// The built-in tools an agent may get. Task and background shells are left
 /// out: a process outliving the call escapes the process group, so stopping
 /// the agent couldn't end it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,9 +274,9 @@ pub enum Session {
     /// Continue a session by id or transcript path (`--resume`). A missing
     /// session makes the process exit with "No conversation found".
     Resume(OsString),
-    /// A draft's session, which each process starts, forks or resumes
-    /// depending on what exists then.
-    Draft(DraftSession),
+    /// A session the host owns, which each process starts, forks or
+    /// resumes depending on what exists then.
+    Owned(OwnedSession),
 }
 
 /// A hook claude calls back: for `event`, on the tools `matcher` matches,
@@ -391,8 +391,8 @@ impl LaunchSpec {
         apply_login(&mut command, &self.config_dir());
         command.envs(self.extra_env.iter().map(|(k, v)| (k, v)));
         // Claude must write where the agent looks for the transcript.
-        if let Some(Session::Draft(draft)) = &self.session {
-            match &draft.config_dir {
+        if let Some(Session::Owned(owned)) = &self.session {
+            match &owned.config_dir {
                 Some(dir) => command.env("CLAUDE_CONFIG_DIR", dir),
                 None => command.env_remove("CLAUDE_CONFIG_DIR"),
             };
@@ -410,8 +410,8 @@ impl LaunchSpec {
     /// [`LaunchSpec::command`] sets `CLAUDE_CONFIG_DIR`.
     fn config_dir(&self) -> PathBuf {
         let home = || home(self.env.iter()).join(".claude");
-        if let Some(Session::Draft(draft)) = &self.session {
-            return draft.config_dir.clone().unwrap_or_else(home);
+        if let Some(Session::Owned(owned)) = &self.session {
+            return owned.config_dir.clone().unwrap_or_else(home);
         }
         self.extra_env
             .iter()
@@ -434,7 +434,7 @@ mod tests {
     fn spec() -> LaunchSpec {
         LaunchSpec {
             program: PathBuf::from("/opt/claude/bin/claude"),
-            cwd: PathBuf::from("/drafts/one"),
+            cwd: PathBuf::from("/chats/one"),
             env: [
                 ("HOME", "/home/u"),
                 ("PATH", "/usr/bin"),
@@ -460,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_is_logged_in_from_its_config_dir_s_settings() {
+    fn a_process_is_logged_in_from_its_config_dir_s_settings() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("settings.json"),
@@ -518,7 +518,10 @@ mod tests {
             Ok("2.1.300".into())
         );
         let err = check_version(program, "2.0.1 (Claude Code)").unwrap_err();
-        assert!(err.contains("needs Claude Code 2.1.293 or later"), "{err}");
+        assert!(
+            err.contains("Claude Code 2.1.293 or later is required"),
+            "{err}"
+        );
     }
 
     #[cfg(windows)]
@@ -670,7 +673,7 @@ mod tests {
             None,
             None,
             &[],
-            Some(&Start::Resume("/drafts/one/s.jsonl".into())),
+            Some(&Start::Resume("/chats/one/s.jsonl".into())),
         );
         let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
@@ -683,7 +686,7 @@ mod tests {
                 "--append-system-prompt",
                 "Be brief.",
                 "--resume",
-                "/drafts/one/s.jsonl",
+                "/chats/one/s.jsonl",
             ]
         );
     }

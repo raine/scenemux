@@ -1,12 +1,13 @@
 //! The instruction files (`CLAUDE.md` and rules) a conversation was given,
 //! loaded again without the user's settings.
 //!
-//! Draftmux runs Claude Code with `--setting-sources ""`, which loads no
-//! instruction files. Claude Code 2.1.325 re-reads them when a process
-//! resumes or forks a session and tells the model that the ones the
-//! transcript recorded are "no longer present", so it stops following them.
-//! An additional directory (`--add-dir`) has its `CLAUDE.md`, `.claude/CLAUDE.md`
-//! and `.claude/rules` loaded under `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`
+//! A [`LaunchSpec`](crate::LaunchSpec) without setting sources runs Claude
+//! Code with `--setting-sources ""`, which loads no instruction files.
+//! Claude Code 2.1.325 re-reads them when a process resumes or forks a
+//! session and tells the model that the ones the transcript recorded are
+//! "no longer present", so it stops following them. An additional
+//! directory (`--add-dir`) has its `CLAUDE.md`, `.claude/CLAUDE.md` and
+//! `.claude/rules` loaded under `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`
 //! whatever the setting sources, so the process gets the directories of the
 //! files the transcript recorded. `CLAUDE.local.md` loads only with the
 //! `local` setting source and stays out.

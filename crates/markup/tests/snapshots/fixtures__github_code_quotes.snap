@@ -8,7 +8,7 @@ paragraph
   ", which now lays out "
   "code" code
   " spans itself."
-code lang=None "cargo test -j 2 -p markup --test github\ncargo test -j 2 -p draftmux --bin draftmux markup_view"
+code lang=None "cargo test -j 2 -p markup --test github\ncargo test -j 2 -p app --test agent_smoke"
 quote
   paragraph
     "Quoted review comment with "
@@ -28,5 +28,5 @@ paragraph
   ", "
   "strike" strike
   " and a long inline code span "
-  "crates/draftmux/src/markup_view.rs" code
+  "crates/app/src/chat/view.rs" code
   " that may wrap."

@@ -1,6 +1,6 @@
 //! Where a parsed [`Document`](crate::Document)'s text came from in its
-//! source, so a source range (a change in a draft) can be shown on the
-//! rendered text without changing what is parsed.
+//! source, so a source range (such as a change to the text) can be shown
+//! on the rendered text without changing what is parsed.
 //!
 //! A [`SourceMap`] mirrors the document's block tree. Each node with text
 //! carries [`Piece`]s that cover that text in order. An exact piece is
@@ -175,78 +175,6 @@ fn walk(node: &Node, path: &mut Vec<usize>, visit: &mut impl FnMut(&[usize], &Pi
         path.push(ix);
         walk(child, path, visit);
         path.pop();
-    }
-}
-
-impl Node {
-    /// This node and its children with every piece's text moved `by` bytes
-    /// later, as when text is put before it.
-    pub(crate) fn shift_text(&mut self, by: usize) {
-        for piece in &mut self.pieces {
-            piece.text = piece.text.start + by..piece.text.end + by;
-        }
-    }
-}
-
-/// Moves a map of `text.replace("\r\n", "\n")` onto `text`: each `\n`
-/// that was `\r\n` maps from both bytes, as a piece of its own.
-pub(crate) fn restore_crlf(blocks: &mut [Node], text: &str) {
-    // Where each `\n` that was a `\r\n` is in the normalized text.
-    let crs: Vec<usize> = text
-        .match_indices("\r\n")
-        .enumerate()
-        .map(|(removed, (ix, _))| ix - removed)
-        .collect();
-    if !crs.is_empty() {
-        for node in blocks {
-            restore_node(node, &crs);
-        }
-    }
-}
-
-fn restore_node(node: &mut Node, crs: &[usize]) {
-    let at = |offset: usize| offset + crs.partition_point(|&cr| cr < offset);
-    node.source = at(node.source.start)..at(node.source.end);
-    let mut pieces = Vec::with_capacity(node.pieces.len());
-    for piece in std::mem::take(&mut node.pieces) {
-        let Piece {
-            mut text,
-            source,
-            exact,
-        } = piece;
-        let mut start = source.start;
-        if exact {
-            let first = crs.partition_point(|&cr| cr < source.start);
-            for &cr in crs[first..].iter().take_while(|&&cr| cr < source.end) {
-                let len = cr - start;
-                if len > 0 {
-                    pieces.push(Piece {
-                        text: text.start..text.start + len,
-                        source: at(start)..at(cr),
-                        exact: true,
-                    });
-                }
-                pieces.push(Piece {
-                    text: text.start + len..text.start + len + 1,
-                    source: at(cr)..at(cr + 1),
-                    exact: false,
-                });
-                text.start += len + 1;
-                start = cr + 1;
-            }
-            if start == source.end {
-                continue;
-            }
-        }
-        pieces.push(Piece {
-            text,
-            source: at(start)..at(source.end),
-            exact,
-        });
-    }
-    node.pieces = pieces;
-    for child in &mut node.children {
-        restore_node(child, crs);
     }
 }
 

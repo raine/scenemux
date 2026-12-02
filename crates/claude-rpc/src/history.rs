@@ -4,10 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use chat_agent::{Content, History, Image, Message, Stop, ToolCall, ToolKind, ToolResult};
-use serde::Deserialize;
 use serde_json::Value;
 
-use crate::contract::is_context_block;
 use crate::transcript::{self, Line, ToolUseResult};
 
 /// What Claude Code writes as a user message when a run is interrupted,
@@ -177,8 +175,8 @@ pub(crate) fn content_text(content: &Value) -> String {
     }
 }
 
-/// The parts of a user message's `content` the user sent: its text, except
-/// for the context blocks Draftmux added, and its images, in order.
+/// The parts of a user message's `content`: its text and its images, in
+/// order.
 fn prompt_content(content: &Value) -> Vec<Content> {
     match content {
         Value::String(text) => vec![Content::Text(text.clone())],
@@ -187,7 +185,6 @@ fn prompt_content(content: &Value) -> Vec<Content> {
             .filter_map(|block| match block["type"].as_str() {
                 Some("text") => block["text"]
                     .as_str()
-                    .filter(|text| !is_context_block(text))
                     .map(|text| Content::Text(text.to_owned())),
                 Some("image") if block["source"]["type"] == "base64" => {
                     let source = &block["source"];
@@ -236,15 +233,6 @@ pub(crate) fn tool_call(block: &Value) -> ToolCall {
     ToolCall {
         id: block["id"].as_str().unwrap_or_default().to_owned(),
         kind,
-    }
-}
-
-/// The unified patch of an Edit's or Write's `tool_use_result`, as a
-/// stream-json `user` frame carries it.
-pub(crate) fn patch_of(tool_use_result: &Value) -> Option<String> {
-    match ToolUseResult::deserialize(tool_use_result).ok()? {
-        ToolUseResult::Patch { structured_patch } => patch(&structured_patch),
-        ToolUseResult::Other(_) => None,
     }
 }
 

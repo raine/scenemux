@@ -1,3 +1,3 @@
-# Welcome to Draftmux
+# Welcome to Scenemux
 
 Body.

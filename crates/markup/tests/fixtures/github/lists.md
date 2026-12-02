@@ -11,7 +11,7 @@ Steps:
 1. Build the fixtures
 2. Capture both renderings
    1. GitHub
-   2. Draftmux
+   2. Scenemux
 3. Compare
 
 Checklist:

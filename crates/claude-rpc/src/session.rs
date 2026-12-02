@@ -1,12 +1,13 @@
-//! A draft's own Claude Code session: forking it from a snapshot of the
-//! source transcript, keeping its transcript in the draft, and reading the
-//! conversation back.
+//! A Claude Code session the host owns: forking it from a snapshot of the
+//! source transcript, keeping its transcript in the host's directory, and
+//! reading the conversation back.
 //!
 //! Claude Code 2.1.293 has no option for where a session's transcript goes.
 //! A new session or a fork writes it to `<config>/projects/<cwd>/<id>.jsonl`
 //! with the run of its first prompt, and keeps writing there by path while
-//! the process lives. Once no process has the session, the draft adopts the
-//! file as `<dir>/<id>.jsonl`; resuming that path appends to it in place.
+//! the process lives. Once no process has the session, it is adopted: the
+//! file moves to `<dir>/<id>.jsonl`, and resuming that path appends to it
+//! in place.
 
 use std::ffi::OsString;
 use std::fs;
@@ -19,18 +20,19 @@ use crate::history;
 use crate::transcript;
 
 /// The name of a fork's snapshot of its source transcript in
-/// [`DraftSession::dir`].
+/// [`OwnedSession::dir`].
 const SNAPSHOT: &str = "source.jsonl";
 
-/// A draft's session, from its descriptor. The process the agent starts
-/// depends on what exists: the draft's transcript is resumed; a transcript
-/// still in Claude's storage is adopted first; otherwise the session starts,
-/// as a fork of the snapshot when it has one.
+/// A session whose transcript the host keeps in [`OwnedSession::dir`],
+/// described by what the host recorded about it. The process the agent
+/// starts depends on what exists: the adopted transcript is resumed; a
+/// transcript still in Claude's storage is adopted first; otherwise the
+/// session starts, as a fork of the snapshot when it has one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DraftSession {
+pub struct OwnedSession {
     /// The session ID, a UUID, distinct from a fork's source.
     pub id: String,
-    /// The draft's session directory. It holds the transcript `<id>.jsonl`
+    /// The session's directory. It holds the transcript `<id>.jsonl`
     /// once adopted, and a fork's snapshot of its source, `source.jsonl`.
     pub dir: PathBuf,
     /// `CLAUDE_CONFIG_DIR`; none leaves it unset, so Claude uses
@@ -72,21 +74,21 @@ impl std::fmt::Display for Missing {
             Missing::Transcript(path) => write!(
                 f,
                 "the conversation's transcript {} is missing; restore it there to \
-                 continue the conversation (the draft's text is unaffected)",
+                 continue the conversation",
                 path.display()
             ),
             Missing::Snapshot(path) => write!(
                 f,
                 "the copy of the source session {} is missing, so the conversation \
-                 can't start (the draft's text is unaffected)",
+                 can't start",
                 path.display()
             ),
         }
     }
 }
 
-impl DraftSession {
-    /// The transcript once the draft has adopted it.
+impl OwnedSession {
+    /// The transcript once adopted.
     pub fn owned(&self) -> PathBuf {
         self.dir.join(format!("{}.jsonl", self.id))
     }
@@ -103,8 +105,8 @@ impl DraftSession {
             .unwrap_or_else(|| home.join(".claude"))
     }
 
-    /// The transcript wherever it is now: the draft's, the recorded one, or
-    /// the one in `storage`.
+    /// The transcript wherever it is now: the adopted one, the recorded
+    /// one, or the one in `storage`.
     pub(crate) fn locate(&self, storage: &Path) -> io::Result<Option<PathBuf>> {
         let owned = self.owned();
         if owned.is_file() {
@@ -117,10 +119,11 @@ impl DraftSession {
         Ok(native(storage, &self.id)?.or_else(|| owned.is_file().then_some(owned)))
     }
 
-    /// Moves a transcript found outside the draft to [`DraftSession::owned`]
-    /// and returns its new path. Call only while no process has the session:
-    /// claude reopens the transcript by path, so lines written after a move
-    /// would go to a new file. Never replaces an existing file.
+    /// Moves a transcript found outside [`OwnedSession::dir`] to
+    /// [`OwnedSession::owned`] and returns its new path. Call only while no
+    /// process has the session: claude reopens the transcript by path, so
+    /// lines written after a move would go to a new file. Never replaces an
+    /// existing file.
     pub(crate) fn adopt(&self, storage: &Path) -> io::Result<Option<PathBuf>> {
         let owned = self.owned();
         let Some(found) = self.locate(storage)? else {
@@ -234,8 +237,8 @@ fn move_no_clobber(from: &Path, to: &Path) -> io::Result<()> {
     fs::remove_file(from)
 }
 
-/// A consistent copy of a source transcript in a draft's session
-/// directory, which the draft's session forks.
+/// A consistent copy of a source transcript in an [`OwnedSession::dir`],
+/// which that session forks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub path: PathBuf,
@@ -302,8 +305,8 @@ mod tests {
         "/tests/fixtures/transcripts/fork-source.jsonl"
     );
 
-    fn draft(dir: &Path) -> DraftSession {
-        DraftSession {
+    fn owned(dir: &Path) -> OwnedSession {
+        OwnedSession {
             id: "11111111-1111-4111-8111-111111111111".into(),
             dir: dir.to_path_buf(),
             config_dir: None,
@@ -361,11 +364,11 @@ mod tests {
     fn a_fork_shows_its_snapshot_until_it_has_a_transcript() {
         let tmp = tempfile::tempdir().unwrap();
         let storage = tmp.path().join("storage");
-        let mut session = draft(tmp.path());
+        let mut session = owned(tmp.path());
         assert_eq!(session.history(&storage).unwrap().messages, []);
         session.fork_boundary = Some("b".into());
         let missing = session.history(&storage).unwrap_err();
-        assert!(missing.contains("text is unaffected"), "{missing}");
+        assert!(missing.contains("is missing"), "{missing}");
         let snapshot = Snapshot::take(Path::new(SOURCE), tmp.path()).unwrap();
         session.fork_boundary = Some(snapshot.boundary);
         let history = session.history(&storage).unwrap();
@@ -384,7 +387,7 @@ mod tests {
     fn adopting_moves_the_transcript_from_storage_once() {
         let tmp = tempfile::tempdir().unwrap();
         let storage = tmp.path().join("storage");
-        let session = draft(&tmp.path().join("draft"));
+        let session = owned(&tmp.path().join("chat"));
         fs::create_dir_all(&session.dir).unwrap();
         assert_eq!(session.adopt(&storage).unwrap(), None);
         assert_eq!(session.start(), Ok(Start::New(session.id.clone())));
