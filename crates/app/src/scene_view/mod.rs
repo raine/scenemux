@@ -1904,6 +1904,8 @@ impl Focusable for SceneView {
 
 mod chrome;
 pub use chrome::{LIGHTS_W, TITLE_H};
+pub use timeline::TIMELINE_H;
+pub use transport::TRANSPORT_H;
 mod column;
 mod render;
 mod timeline;

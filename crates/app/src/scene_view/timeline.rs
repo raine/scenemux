@@ -10,12 +10,12 @@ use super::transport::{tc, text_w};
 use super::*;
 use crate::theme::{Theme, text};
 
-pub const TIMELINE_H: f32 = 67.0;
+pub const TIMELINE_H: f32 = 79.0;
 /// The timeline without a segments row.
-pub const TIMELINE_BARE_H: f32 = 36.0;
-const RULER_H: f32 = 18.0;
-const SEGS_TOP: f32 = 21.0;
-const SEGS_H: f32 = 30.0;
+pub const TIMELINE_BARE_H: f32 = 44.0;
+const RULER_H: f32 = 26.0;
+const SEGS_TOP: f32 = 29.0;
+const SEGS_H: f32 = 34.0;
 /// The space between neighbouring segment blocks.
 const SEG_GAP: f64 = 3.0;
 
@@ -161,7 +161,7 @@ impl SceneView {
                 div()
                     .absolute()
                     .left(frac(s))
-                    .top(px(if is_major { 8. } else { 12. }))
+                    .top(px(RULER_H - if is_major { 10. } else { 6. }))
                     .w(px(1.))
                     .h(px(if is_major { 9. } else { 5. }))
                     .bg(if is_major { t.tx3 } else { t.tx3.opacity(0.45) })

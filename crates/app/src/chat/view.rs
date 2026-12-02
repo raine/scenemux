@@ -1722,7 +1722,7 @@ impl Render for ChatPanel {
             .flex_col()
             // The transport and timeline's height, so the composer's bottom
             // lines up with the timeline's.
-            .min_h(px(111.))
+            .min_h(px(crate::scene_view::TRANSPORT_H + crate::scene_view::TIMELINE_H))
             .px(px(14.))
             .pb(px(12.))
             .bg(t.panel)
