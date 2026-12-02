@@ -7,7 +7,7 @@
 //! frame, with consecutive text deltas joined: the transcript re-reads a
 //! streamed reply's Markdown on every delta it is given.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -83,14 +83,29 @@ pub struct ChatPanel {
     /// Drawn between the transcript and the composer: the scene's
     /// kept notes and error details.
     slot: Option<AnyView>,
-    /// Notes to send as one message, with the text before them, once their
-    /// screenshots are done.
-    outbox: Option<(String, Vec<Annotation>)>,
+    /// Messages waiting to be sent, oldest first: each goes once the agent
+    /// is idle and its notes' screenshots are done.
+    outbox: VecDeque<Outgoing>,
+    /// Numbers the outbox's messages, for their rows' ids.
+    next_outgoing: u64,
     /// New chat asks first while the chat has started.
     confirm_new: bool,
     mono: SharedString,
     /// What's selected in each item's text, by item.
     selections: HashMap<usize, Selection>,
+}
+
+/// A message in the outbox: the composer's text and the notes after it.
+struct Outgoing {
+    id: u64,
+    text: String,
+    notes: Vec<Annotation>,
+}
+
+impl Outgoing {
+    fn ready(&self) -> bool {
+        self.notes.iter().all(|n| n.shot.status != ShotStatus::Rendering)
+    }
 }
 
 struct Picker {
@@ -139,7 +154,8 @@ impl ChatPanel {
             pacing: std::env::var_os("SCENEMUX_PACING").map(|_| Pacing::default()),
             _tasks: vec![],
             slot: None,
-            outbox: None,
+            outbox: VecDeque::new(),
+            next_outgoing: 0,
             confirm_new: false,
             mono: crate::theme::mono(cx),
             selections: HashMap::new(),
@@ -293,6 +309,7 @@ impl ChatPanel {
             }
             self.transcript.apply(e, now);
         }
+        self.flush_outbox(cx);
         self.sync_list();
         cx.notify();
     }
@@ -384,7 +401,7 @@ impl ChatPanel {
 
     /// An attached annotation's screenshot finished or failed.
     pub fn set_chip_status(&mut self, id: &str, status: ShotStatus, cx: &mut Context<Self>) {
-        let waiting = self.outbox.iter_mut().flat_map(|(_, notes)| notes.iter_mut());
+        let waiting = self.outbox.iter_mut().flat_map(|m| m.notes.iter_mut());
         if let Some(c) = self.chips.iter_mut().chain(waiting).find(|c| c.id == id) {
             c.shot.status = status;
             cx.notify();
@@ -402,8 +419,8 @@ impl ChatPanel {
     }
 
     /// Sends `notes` as one message, after the composer's text when
-    /// `with_draft`, as soon as their screenshots are done. While the agent
-    /// works they're attached to the next message instead.
+    /// `with_draft`, as soon as their screenshots are done and the agent is
+    /// idle.
     pub fn send_notes(
         &mut self,
         with_draft: bool,
@@ -411,12 +428,6 @@ impl ChatPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.transcript.busy || self.outbox.is_some() {
-            for n in notes {
-                self.attach(n, window, cx);
-            }
-            return;
-        }
         let text = if with_draft {
             let text = self.composer.read(cx).text().trim().to_string();
             self.composer.update(cx, |c, cx| c.reset(window, cx));
@@ -424,23 +435,52 @@ impl ChatPanel {
         } else {
             String::new()
         };
-        self.outbox = Some((text, notes));
+        self.enqueue(text, notes, cx);
+    }
+
+    fn enqueue(&mut self, text: String, notes: Vec<Annotation>, cx: &mut Context<Self>) {
+        self.next_outgoing += 1;
+        self.outbox.push_back(Outgoing {
+            id: self.next_outgoing,
+            text,
+            notes,
+        });
         self.flush_outbox(cx);
         cx.notify();
     }
 
+    /// Sends the outbox's first message if it and the agent are ready.
     fn flush_outbox(&mut self, cx: &mut Context<Self>) {
-        let ready = self.outbox.as_ref().is_some_and(|(_, notes)| {
-            notes.iter().all(|n| n.shot.status != ShotStatus::Rendering)
-        });
-        if !ready || self.transcript.busy {
+        if self.transcript.busy || !self.outbox.front().is_some_and(Outgoing::ready) {
             return;
         }
-        let Some((text, notes)) = self.outbox.take() else { return };
-        let content = attach::message(&text, &notes, &self.scene);
-        self.record.sent.extend(notes.into_iter().map(SentNote::of));
+        let Some(m) = self.outbox.pop_front() else { return };
+        let content = attach::message(&m.text, &m.notes, &self.scene);
+        self.record.sent.extend(m.notes.into_iter().map(SentNote::of));
         cx.emit(PanelEvent::Changed);
         self.prompt(content, cx);
+    }
+
+    /// Puts the outbox's messages back in the composer, after its text, and
+    /// their notes back among its chips.
+    fn unqueue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.outbox.is_empty() {
+            return;
+        }
+        let draft = self.composer.read(cx).text().trim().to_string();
+        let mut texts: Vec<String> = Vec::new();
+        for m in self.outbox.drain(..) {
+            if !m.text.is_empty() {
+                texts.push(m.text);
+            }
+            self.chips.extend(m.notes);
+        }
+        if !draft.is_empty() {
+            texts.push(draft);
+        }
+        let text = texts.join("\n\n");
+        self.composer.update(cx, |c, cx| c.set_text(&text, window, cx));
+        cx.notify();
     }
 
     pub fn focus_composer(&self, window: &mut Window, cx: &mut App) {
@@ -448,22 +488,16 @@ impl ChatPanel {
         window.focus(&f, cx);
     }
 
+    /// Sends the composer's message, or queues it while the agent works or
+    /// its screenshots render.
     fn send(&mut self, _: &Send, window: &mut Window, cx: &mut Context<Self>) {
-        if self.transcript.busy {
-            return;
-        }
         let text = self.composer.read(cx).text().trim().to_string();
         if text.is_empty() && self.chips.is_empty() {
             return;
         }
-        if self.chips.iter().any(|c| c.shot.status == ShotStatus::Rendering) {
-            return;
-        }
-        let content = attach::message(&text, &self.chips, &self.scene);
-        self.record.sent.extend(self.chips.drain(..).map(SentNote::of));
+        let notes = std::mem::take(&mut self.chips);
         self.composer.update(cx, |c, cx| c.reset(window, cx));
-        cx.emit(PanelEvent::Changed);
-        self.prompt(content, cx);
+        self.enqueue(text, notes, cx);
     }
 
     /// Sends a message the app wrote, such as the scene's errors.
@@ -493,7 +527,10 @@ impl ChatPanel {
                 }
                 match reply {
                     Ok(contract::Prompted::Running) => {}
-                    Ok(contract::Prompted::Handled) => this.transcript.handled(),
+                    Ok(contract::Prompted::Handled) => {
+                        this.transcript.handled();
+                        this.flush_outbox(cx);
+                    }
                     Err(e) => this.transcript.send_failed(e.message),
                 }
                 this.sync_list();
@@ -504,12 +541,14 @@ impl ChatPanel {
         .detach();
     }
 
-    fn stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
-        self.stop_agent(cx);
+    fn stop(&mut self, _: &Stop, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_agent(window, cx);
     }
 
-    /// Interrupts the agent's turn.
-    pub fn stop_agent(&mut self, cx: &mut Context<Self>) {
+    /// Interrupts the agent's turn and returns the queued messages to the
+    /// composer, so none starts once the run ends.
+    pub fn stop_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.unqueue(window, cx);
         if let Some(agent) = &self.agent {
             let abort = agent.abort();
             cx.background_spawn(async move {
@@ -539,6 +578,7 @@ impl ChatPanel {
         self._tasks.clear();
         self.record = record;
         self.transcript = Transcript::default();
+        self.outbox.clear();
         self.selections.clear();
         self.list.reset(0);
         self.state = None;
@@ -1456,6 +1496,62 @@ impl ChatPanel {
         )
     }
 
+    /// The queued messages above the composer, each removable.
+    fn render_outbox(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.outbox.is_empty() {
+            return None;
+        }
+        let t = theme_now();
+        let busy = self.transcript.busy;
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .px(px(14.))
+                .pb(px(6.))
+                .children(self.outbox.iter().enumerate().map(|(i, m)| {
+                    let id = m.id;
+                    let status = if i > 0 || busy {
+                        "Queued"
+                    } else {
+                        "Waiting for screenshots"
+                    };
+                    let mut summary = m.text.lines().next().unwrap_or_default().to_string();
+                    if !m.notes.is_empty() {
+                        let n = m.notes.len();
+                        let notes = format!("{n} note{}", if n == 1 { "" } else { "s" });
+                        summary = if summary.is_empty() { notes } else { format!("{summary} · {notes}") };
+                    }
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_w_0()
+                        .pl(px(10.))
+                        .pr(px(2.))
+                        .py(px(2.))
+                        .rounded(px(8.))
+                        .bg(t.raise)
+                        .border_1()
+                        .border_color(t.line2)
+                        .text_size(px(12.))
+                        .child(div().flex_none().text_color(t.tx3).child(status))
+                        .child(div().flex_1().min_w_0().truncate().text_color(t.tx).child(summary))
+                        .child(
+                            ui::ib_sm(SharedString::from(format!("unqueue-{id}")), "x", &t)
+                                .tooltip(ui::tip("Remove"))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.outbox.retain(|m| m.id != id);
+                                    cx.notify();
+                                })),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// Above the composer while the agent couldn't start.
     fn render_down(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let why = self.problem.clone()?;
@@ -1578,6 +1674,20 @@ impl Render for ChatPanel {
                         })),
                 )
         });
+        let ready = has_text || !self.chips.is_empty();
+        let queue = (busy && ready).then(|| {
+            div()
+                .id("queue")
+                .tooltip(ui::tip("Queue  ↵"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(24.))
+                .rounded(px(6.))
+                .bg(t.accent_fill)
+                .child(ui::icon("arrowUp", 13., gpui::white()))
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.send(&Send, w, cx)))
+        });
         let send = if busy {
             div()
                 .id("stop")
@@ -1591,7 +1701,6 @@ impl Render for ChatPanel {
                 .child(ui::icon("stop", 13., t.panel))
                 .on_click(cx.listener(|this, _: &ClickEvent, w, cx| this.stop(&Stop, w, cx)))
         } else {
-            let ready = (has_text || !self.chips.is_empty()) && !rendering;
             div()
                 .id("send")
                 .tooltip(ui::tip("Send  ↵"))
@@ -1653,6 +1762,7 @@ impl Render for ChatPanel {
                             )
                             .child(div().flex_1())
                             .children(rendering.then(|| muted("Waiting for screenshots…").text_size(px(11.5))))
+                            .children(queue)
                             .child(send),
                     ),
             );
@@ -1677,12 +1787,7 @@ impl Render for ChatPanel {
                     .children(hint)
                     .children(latest),
             )
-            .children(self.outbox.is_some().then(|| {
-                muted("Sending once the screenshots are ready…")
-                    .text_size(px(11.5))
-                    .px(px(14.))
-                    .pb(px(6.))
-            }))
+            .children(self.render_outbox(cx))
             .children(self.slot.clone())
             .children(self.render_down(cx))
             .children(self.render_picker(cx))

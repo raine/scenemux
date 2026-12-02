@@ -695,8 +695,8 @@ impl Render for SceneView {
             .on_action(cx.listener(|this, _: &Slower, _, cx| this.step_speed(-1, cx)))
             .on_action(cx.listener(|this, _: &Faster, _, cx| this.step_speed(1, cx)))
             .on_action(cx.listener(Self::focus_chat))
-            .on_action(cx.listener(|this, _: &StopAgent, _, cx| {
-                this.chat.update(cx, |c, cx| c.stop_agent(cx));
+            .on_action(cx.listener(|this, _: &StopAgent, window, cx| {
+                this.chat.update(cx, |c, cx| c.stop_agent(window, cx));
             }))
             .on_action(cx.listener(|this, _: &NewChat, _, cx| {
                 this.column = true;
