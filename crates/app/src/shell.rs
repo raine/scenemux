@@ -1051,7 +1051,11 @@ impl Render for Shell {
             None => "Scenemux".into(),
         };
         if title != self.title {
-            window.set_window_title(&title);
+            if cfg!(debug_assertions) {
+                window.set_window_title(&format!("[debug] {title}"));
+            } else {
+                window.set_window_title(&title);
+            }
             self.title = title;
         }
         let main: gpui::AnyElement = match shown {

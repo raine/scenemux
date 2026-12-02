@@ -107,6 +107,20 @@ impl SceneView {
             })
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .when(self.inset, |d| d.child(crate::shell::sidebar_toggle(t)))
+            // Tells a development build apart from the installed app.
+            .when(cfg!(debug_assertions), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .bg(t.note)
+                        .text_color(gpui::black())
+                        .text_size(text::meta())
+                        .font_weight(FontWeight::BOLD)
+                        .child("DEBUG"),
+                )
+            })
             .child(
                 div()
                     .flex_none()
