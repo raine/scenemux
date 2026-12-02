@@ -13,6 +13,7 @@ pub mod ipc;
 pub mod notes;
 pub mod reload;
 mod scene_view;
+mod selectable;
 mod shell;
 pub mod state;
 mod store;

@@ -188,6 +188,7 @@ pub fn prompt_for_scene(cx: &mut App) {
 
 fn bind_keys(cx: &mut App) {
     text_input::bind_keys(cx);
+    crate::selectable::bind_keys(cx);
     let player = Some("Player && !TextInput");
     cx.bind_keys([
         KeyBinding::new("space", TogglePlay, player),

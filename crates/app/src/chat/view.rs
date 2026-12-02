@@ -33,6 +33,7 @@ use super::host::Host;
 use super::record::{Backend, ChatRecord, SentNote};
 use crate::geometry::Region;
 use crate::notes::{self, Annotation, ShotStatus};
+use crate::selectable::Selection;
 use crate::theme::current as theme_now;
 use crate::text_input::TextInput;
 use crate::theme::text;
@@ -88,6 +89,8 @@ pub struct ChatPanel {
     /// New chat asks first while the chat has started.
     confirm_new: bool,
     mono: SharedString,
+    /// What's selected in each item's text, by item.
+    selections: HashMap<usize, Selection>,
 }
 
 struct Picker {
@@ -139,6 +142,7 @@ impl ChatPanel {
             outbox: None,
             confirm_new: false,
             mono: crate::theme::mono(cx),
+            selections: HashMap::new(),
         };
         // The Latest pill shows while the list doesn't follow the end.
         let id = cx.entity_id();
@@ -535,6 +539,7 @@ impl ChatPanel {
         self._tasks.clear();
         self.record = record;
         self.transcript = Transcript::default();
+        self.selections.clear();
         self.list.reset(0);
         self.state = None;
         self.problem = None;
@@ -1040,6 +1045,7 @@ impl ChatPanel {
 
     fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme_now();
+        let sel = self.selection(ix, cx);
         let Some(item) = self.transcript.items.get(ix) else {
             return if ix == self.transcript.items.len() && self.activity_shown {
                 self.render_activity_row()
@@ -1076,18 +1082,20 @@ impl ChatPanel {
                     })));
                 }
                 if !text.is_empty() {
-                    bubble = bubble.child(div().child(text));
+                    bubble = bubble.child(sel.region().child(sel.plain(text)));
                 }
                 div().flex().justify_end().mt(px(16.)).mb(px(2.)).child(bubble).into_any_element()
             }
-            Item::Assistant { doc } => div()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .px(px(2.))
-                .text_color(t.tx)
-                .children(doc.blocks.iter().map(|b| render_block(b, window)))
-                .into_any_element(),
+            Item::Assistant { doc } => {
+                sel.region()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .px(px(2.))
+                    .text_color(t.tx)
+                    .children(doc.blocks.iter().map(|b| render_block(b, window, &sel, &self.mono)))
+                    .into_any_element()
+            }
             Item::Tool(tool) if is_frame_tool(&tool.kind) => {
                 let seen = frame_seen(&tool.output);
                 let verb = if tool.running() { "Looking at" } else { "Looked at" };
@@ -1203,6 +1211,7 @@ impl ChatPanel {
                     .text_size(px(12.))
                     .child(head);
                 if expanded {
+                    let output = sel.region();
                     let lines: Vec<AnyElement> = match tool.diff() {
                         Some(diff) => diff
                             .into_iter()
@@ -1217,7 +1226,7 @@ impl ChatPanel {
                                     .px(px(10.))
                                     .text_color(c)
                                     .when_some(bg, |d, bg| d.bg(bg))
-                                    .child(s)
+                                    .child(sel.plain(s))
                                     .into_any_element()
                             })
                             .collect(),
@@ -1225,11 +1234,11 @@ impl ChatPanel {
                             .body()
                             .into_iter()
                             .take(200)
-                            .map(|l| div().px(px(10.)).child(l).into_any_element())
+                            .map(|l| div().px(px(10.)).child(sel.plain(l)).into_any_element())
                             .collect(),
                     };
                     row = row.child(
-                        div()
+                        output
                             .flex()
                             .flex_col()
                             .py(px(8.))
@@ -1261,7 +1270,12 @@ impl ChatPanel {
                             .font_family(self.mono.clone())
                             .text_size(px(11.5))
                             .text_color(if error.is_some() { t.err } else { t.tx3 })
-                            .child(error.clone().unwrap_or_else(|| "Stopped".into())),
+                            .child(match error {
+                                Some(e) => {
+                                    sel.region().child(sel.plain(e.clone())).into_any_element()
+                                }
+                                None => "Stopped".into_any_element(),
+                            }),
                     );
                 if retry.is_some() {
                     row = row.child(ui::btn_sm(SharedString::from(format!("retry-{ix}")), &t).child("Retry").on_click(
@@ -1271,9 +1285,20 @@ impl ChatPanel {
                 row.into_any_element()
             }
             Item::Notice(text) => muted(text.clone()).text_size(px(11.5)).into_any_element(),
-            Item::Summary { text, .. } => muted(text.clone()).text_size(px(11.5)).into_any_element(),
+            Item::Summary { text, .. } => {
+                sel.region()
+                    .text_color(t.tx3)
+                    .text_size(px(11.5))
+                    .child(sel.plain(text.clone()))
+                    .into_any_element()
+            }
         };
         div().px(px(14.)).py(px(4.)).child(body).into_any_element()
+    }
+
+    /// The selection in item `ix`'s text, kept across redraws.
+    fn selection(&mut self, ix: usize, cx: &mut Context<Self>) -> Selection {
+        self.selections.entry(ix).or_insert_with(|| Selection::new(cx)).clone()
     }
 
     /// A note in a sent message: its screenshot, time, what it marks and its
@@ -1654,9 +1679,10 @@ impl Render for ChatPanel {
 
 // ---------- Markdown ----------
 
-fn spans_text(spans: &[Span], window: &Window) -> StyledText {
+fn spans_text(spans: &[Span], window: &Window, sel: &Selection, mono: &SharedString) -> crate::selectable::Piece {
     let mut text = String::new();
     let mut highlights = vec![];
+    let mut code = vec![];
     for s in spans {
         let start = text.len();
         text.push_str(&s.text);
@@ -1673,9 +1699,8 @@ fn spans_text(spans: &[Span], window: &Window) -> StyledText {
                 color: None,
             });
         }
-        if s.style.code {
-            h.background_color = Some(theme_now().raise2);
-            h.color = Some(theme_now().note_tx);
+        if s.style.code && !s.text.is_empty() {
+            code.push(start..text.len());
         }
         if s.link.is_some() {
             h.color = Some(theme_now().accent);
@@ -1689,16 +1714,23 @@ fn spans_text(spans: &[Span], window: &Window) -> StyledText {
             highlights.push((start..text.len(), h));
         }
     }
-    StyledText::new(text).with_default_highlights(&window.text_style(), highlights)
+
+    let fonts: Vec<_> = code.iter().map(|r| (r.clone(), mono.clone())).collect();
+    sel.text(
+        StyledText::new(text)
+            .with_default_highlights(&window.text_style(), highlights)
+            .with_font_family_overrides(fonts),
+    )
+    .chips(code)
 }
 
-fn render_block(block: &Block, window: &Window) -> AnyElement {
+fn render_block(block: &Block, window: &Window, sel: &Selection, mono: &SharedString) -> AnyElement {
     match block {
-        Block::Paragraph(spans) => div().child(spans_text(spans, window)).into_any_element(),
+        Block::Paragraph(spans) => div().child(spans_text(spans, window, sel, mono)).into_any_element(),
         Block::Heading { level, spans } => div()
             .font_weight(FontWeight::BOLD)
             .when(*level <= 2, |d| d.text_base())
-            .child(spans_text(spans, window))
+            .child(spans_text(spans, window, sel, mono))
             .into_any_element(),
         Block::List(l) => div()
             .flex()
@@ -1722,7 +1754,7 @@ fn render_block(block: &Block, window: &Window) -> AnyElement {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .children(item.blocks.iter().map(|b| render_block(b, window))),
+                            .children(item.blocks.iter().map(|b| render_block(b, window, sel, mono))),
                     )
             }))
             .into_any_element(),
@@ -1734,7 +1766,7 @@ fn render_block(block: &Block, window: &Window) -> AnyElement {
             .flex()
             .flex_col()
             .gap_1()
-            .children(blocks.iter().map(|b| render_block(b, window)))
+            .children(blocks.iter().map(|b| render_block(b, window, sel, mono)))
             .into_any_element(),
         Block::Code { text, .. } => div()
             .p_2()
@@ -1743,7 +1775,7 @@ fn render_block(block: &Block, window: &Window) -> AnyElement {
             .font_family("Menlo")
             .text_xs()
             .overflow_hidden()
-            .children(text.trim_end().lines().map(|l| div().child(l.to_string())))
+            .children(text.trim_end().lines().map(|l| div().child(sel.plain(l.to_string()))))
             .into_any_element(),
         Block::Table(t) => {
             let row = |cells: &Vec<Vec<Span>>, head: bool| {
@@ -1752,7 +1784,7 @@ fn render_block(block: &Block, window: &Window) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .when(head, |d| d.font_weight(FontWeight::BOLD))
-                        .child(spans_text(c, window))
+                        .child(spans_text(c, window, sel, mono))
                 }))
             };
             div()
@@ -1765,7 +1797,11 @@ fn render_block(block: &Block, window: &Window) -> AnyElement {
                 .into_any_element()
         }
         Block::Rule => div().h(px(1.)).bg(theme_now().line).into_any_element(),
-        Block::Html(html) => muted(html.clone()).text_xs().into_any_element(),
+        Block::Html(html) => div()
+            .text_color(theme_now().tx3)
+            .text_xs()
+            .child(sel.plain(html.clone()))
+            .into_any_element(),
     }
 }
 
