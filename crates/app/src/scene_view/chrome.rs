@@ -284,7 +284,7 @@ impl SceneView {
                     .child(label(
                         "eye",
                         &if here {
-                            format!("This is the frame {name} is looking at")
+                            format!("{name} is looking at this frame")
                         } else {
                             format!("{name} is looking at")
                         },
