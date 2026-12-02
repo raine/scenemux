@@ -1404,13 +1404,19 @@ impl ChatPanel {
             .when(i > 0, |d| d.mt(px(4.)).pt(px(10.)).border_t_1().border_color(t.line))
             .children(shot.map(|s| {
                 // As tall as the screenshot at the card's width, up to 160:
-                // a thin region gets a thin box.
-                let shot = img(s.clone()).w_full().max_h(px(160.)).object_fit(ObjectFit::Contain);
-                let shot = match png_size(s.bytes()) {
-                    Some((w, h)) if w > 0 && h > 0 => shot.aspect_ratio(w as f32 / h as f32),
-                    _ => shot,
-                };
-                div().rounded(px(5.)).border_1().border_color(t.line).overflow_hidden().child(shot)
+                // a thin region gets a thin box. The box holds the shape,
+                // since an image with a relative width takes its pixel
+                // height as its own.
+                let frame = div().rounded(px(5.)).border_1().border_color(t.line).overflow_hidden();
+                match png_size(s.bytes()) {
+                    Some((w, h)) if w > 0 && h > 0 => frame
+                        .w_full()
+                        .max_h(px(160.))
+                        .aspect_ratio(w as f32 / h as f32)
+                        .relative()
+                        .child(img(s).absolute().size_full().object_fit(ObjectFit::Contain)),
+                    _ => frame.child(img(s).max_w_full().max_h(px(160.)).object_fit(ObjectFit::Contain)),
+                }
             }))
             .children(text.map(|s| div().line_height(relative(1.5)).child(s)))
             .child(
