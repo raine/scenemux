@@ -112,6 +112,8 @@ pub struct Shell {
     /// The Archived section lists its scenes.
     archived_open: bool,
     toast: Option<Toast>,
+    /// Redraws the sidebar while a scene's dot pulses.
+    ticker: ui::LoopTicker,
     _subscriptions: Vec<Subscription>,
     _sweep: Task<()>,
 }
@@ -216,6 +218,7 @@ impl Shell {
             archived: app.archived,
             archived_open: false,
             toast: None,
+            ticker: ui::LoopTicker::default(),
             _subscriptions: subscriptions,
             _sweep: sweep,
         }
@@ -659,7 +662,10 @@ impl Shell {
         let selected = self.current == Some(i);
         let status = slot.view.as_ref().map(|v| v.read(cx).sidebar_status(cx));
         let marker: Option<gpui::AnyElement> = match status {
-            Some(SceneStatus::Working) => Some(crate::chat::view::pulse("busy", 7., t.agent)),
+            Some(SceneStatus::Working) => {
+                self.ticker.request(cx);
+                Some(crate::chat::view::pulse(7., t.agent))
+            }
             Some(SceneStatus::Failed) => Some(dot(t.err)),
             Some(SceneStatus::Rendering) => Some(ui::icon("export", 12., t.tx2).into_any_element()),
             _ if slot.unseen => Some(dot(t.accent)),
@@ -1063,7 +1069,9 @@ impl Render for Shell {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(v.clone())
+                // Cached, so redraws of the shell alone (the sidebar's
+                // pulsing dots, its resizing) don't re-render the scene.
+                .child(gpui::AnyView::from(v.clone()).cached(gpui::StyleRefinement::default().size_full()))
                 .into_any_element(),
             Some(slot) => self.render_failed(slot, &t).into_any_element(),
             None => self.render_empty(&t, cx).into_any_element(),

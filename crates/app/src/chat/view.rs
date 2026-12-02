@@ -19,7 +19,7 @@ use chat_agent::{self as contract, Content, Event, ToolKind};
 use futures::{FutureExt, StreamExt};
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt, AnyElement, AnyView, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
+    AnyElement, AnyView, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
     FontWeight, HighlightStyle, ImageFormat, ListAlignment, ListState, ObjectFit, SharedString,
     StrikethroughStyle, StyledText, Task, UnderlineStyle, Window, actions, div, img, list, px,
     relative,
@@ -68,6 +68,10 @@ pub struct ChatPanel {
     list: ListState,
     /// Whether the list ends with the row that says the agent is at work.
     activity_shown: bool,
+    /// When the activity row appeared, which its wave starts from.
+    activity_since: Option<Instant>,
+    /// Redraws the chat while its loops show.
+    ticker: ui::LoopTicker,
     composer: Entity<TextInput>,
     focus: FocusHandle,
     /// Annotations attached to the next message.
@@ -144,6 +148,8 @@ impl ChatPanel {
             transcript: Transcript::default(),
             list,
             activity_shown: false,
+            activity_since: None,
+            ticker: ui::LoopTicker::default(),
             composer: cx.new(|cx| TextInput::multiline("Ask the agent…", 8, cx)),
             focus: cx.focus_handle(),
             chips: vec![],
@@ -326,6 +332,9 @@ impl ChatPanel {
         } else if want != self.activity_shown {
             self.list.splice(items..rows, usize::from(want));
         }
+        if want && !self.activity_shown {
+            self.activity_since = Some(Instant::now());
+        }
         self.activity_shown = want;
     }
 
@@ -357,24 +366,19 @@ impl ChatPanel {
         // full contrast.
         let base = t.panel.blend(t.tx3);
         let lit = t.tx;
+        let elapsed = self.activity_since.map_or(0., |s| s.elapsed().as_secs_f32());
+        let highlights = label.char_indices().enumerate().map(|(i, (at, c))| {
+            let w = wave(elapsed - i as f32 * WAVE_STAGGER);
+            let style = HighlightStyle { color: Some(lit.opacity(w)), ..Default::default() };
+            (at..at + c.len_utf8(), style)
+        });
         div()
             .px(px(14.))
             .pt(px(8.))
             .pb(px(12.))
             .text_size(text::body())
             .text_color(base)
-            .with_animation(
-                "activity",
-                Animation::new(Duration::from_secs_f32(WAVE_PERIOD)).repeat(),
-                move |row, phase| {
-                    let highlights = label.char_indices().enumerate().map(|(i, (at, c))| {
-                        let w = wave(phase * WAVE_PERIOD - i as f32 * WAVE_STAGGER);
-                        let style = HighlightStyle { color: Some(lit.opacity(w)), ..Default::default() };
-                        (at..at + c.len_utf8(), style)
-                    });
-                    row.child(gpui::StyledText::new(label.clone()).with_highlights(highlights))
-                },
-            )
+            .child(gpui::StyledText::new(label.clone()).with_highlights(highlights))
             .into_any_element()
     }
 
@@ -808,7 +812,6 @@ fn chip_btn(id: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
         .hover(move |s| s.bg(t.raise2).text_color(t.tx))
 }
 
-/// A dot that fades in and out while something runs.
 /// How long the wave takes to cross the activity label.
 const WAVE_PERIOD: f32 = 1.8;
 /// How far behind its predecessor each letter of the label brightens.
@@ -828,15 +831,16 @@ fn wave(time: f32) -> f32 {
     rise * rise * (3. - 2. * rise)
 }
 
-pub(crate) fn pulse(id: &'static str, size: f32, color: gpui::Hsla) -> AnyElement {
+/// A dot that fades in and out while something runs. The view showing it
+/// keeps a [`ui::LoopTicker`] running.
+pub(crate) fn pulse(size: f32, color: gpui::Hsla) -> AnyElement {
+    let p = ui::loop_clock().fract();
     div()
         .flex_none()
         .size(px(size))
         .rounded_full()
         .bg(color)
-        .with_animation(id, Animation::new(Duration::from_secs(1)).repeat(), |d, p| {
-            d.opacity(1.0 - 0.65 * (1.0 - (2.0 * p - 1.0).abs()))
-        })
+        .opacity(1.0 - 0.65 * (1.0 - (2.0 * p - 1.0).abs()))
         .into_any_element()
 }
 
@@ -1181,7 +1185,7 @@ impl ChatPanel {
                             .text_size(px(11.5))
                             .child(what),
                     )
-                    .children(tool.running().then(|| pulse("fpulse", 8., t.agent)));
+                    .children(tool.running().then(|| pulse(8., t.agent)));
                 if let Some((at, _, _)) = seen {
                     row = row.cursor_pointer().on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                         cx.emit(PanelEvent::Seek { t: at, region: None });
@@ -1245,7 +1249,7 @@ impl ChatPanel {
                             .text_color(if tool.is_error() { t.err } else { t.tx3 })
                             .child(meta),
                     )
-                    .children(tool.running().then(|| pulse("tpulse", 7., t.tx2)))
+                    .children(tool.running().then(|| pulse(7., t.tx2)))
                     .when(!tool.running(), |d| {
                         d.child(ui::icon(if expanded { "chevD" } else { "chevR" }, 9., t.tx3))
                     });
@@ -1603,6 +1607,10 @@ impl Render for ChatPanel {
             if self.transcript.busy {
                 window.request_animation_frame();
             }
+        }
+        // The activity row and running tools show loops.
+        if self.transcript.busy || self.transcript.compacting {
+            self.ticker.request(cx);
         }
         let t = theme_now();
         let busy = self.transcript.busy;

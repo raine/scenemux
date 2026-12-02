@@ -1,11 +1,52 @@
 //! Controls shared by the window and the chat: buttons, icon buttons,
 //! keycaps, segmented controls, chips.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
 use gpui::prelude::*;
-use gpui::{Div, FontWeight, Hsla, SharedString, Stateful, div, px, svg};
+use gpui::{Context, Div, FontWeight, Hsla, SharedString, Stateful, div, px, svg};
 
 use crate::assets;
 use crate::theme::{Theme, text};
+
+/// How often a decorative loop (a pulsing dot, the activity wave) redraws.
+/// A redraw re-renders the loop's view and every view around it, so loops
+/// run well below the display's frame rate, which `with_animation` would
+/// redraw at.
+pub const LOOP_TICK: Duration = Duration::from_millis(33);
+
+/// Seconds on a clock shared by every loop, so loops drawn in different
+/// views stay in step.
+pub fn loop_clock() -> f32 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f32()
+}
+
+/// Redraws a view every [`LOOP_TICK`] while its render asks for it.
+#[derive(Default)]
+pub struct LoopTicker {
+    pending: Rc<Cell<bool>>,
+}
+
+impl LoopTicker {
+    /// Schedules the view's next redraw, unless one is scheduled. Called
+    /// from render while the view shows a loop.
+    pub fn request<V: 'static>(&self, cx: &mut Context<V>) {
+        if self.pending.replace(true) {
+            return;
+        }
+        let pending = self.pending.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOOP_TICK).await;
+            pending.set(false);
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+}
 
 pub fn icon(name: &str, size: f32, color: Hsla) -> gpui::Svg {
     svg()

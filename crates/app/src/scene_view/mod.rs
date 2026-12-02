@@ -1872,6 +1872,7 @@ impl SceneView {
         if replacement.is_some() {
             self.column = true;
             self.persist(cx);
+            cx.notify();
         }
         note
     }
