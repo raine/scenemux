@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Result;
-use gpui::{App, Global, KeyBinding, Menu, MenuItem, PathPromptOptions, SystemMenuType, actions};
+use gpui::{App, Global, KeyBinding, Menu, MenuItem, OsAction, PathPromptOptions, SystemMenuType, actions};
 
 use crate::assets::Assets;
 use crate::ipc::{self, ChatOpen, Incoming, Reply, Request};
@@ -254,6 +254,15 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Reload Scene", ReloadScene),
             MenuItem::action("Render…", RenderScene),
             MenuItem::action("Archive Scene", ArchiveScene),
+        ]),
+        // Native cut:, copy:, paste: and selectAll: for the first
+        // responder, which is how a page's fields (the note card) get them;
+        // GPUI's own fields take the keys through their bindings first.
+        Menu::new("Edit").items([
+            MenuItem::os_action("Cut", text_input::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", text_input::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", text_input::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", text_input::SelectAll, OsAction::SelectAll),
         ]),
         Menu::new("View").items([
             MenuItem::action("Show / Hide Sidebar", ToggleSidebar),
