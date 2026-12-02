@@ -37,6 +37,15 @@ actions!(
         SelectUp,
         SelectDown,
         Newline,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
+        DeleteToStart,
+        SelectToStart,
+        SelectToEnd,
     ]
 );
 
@@ -180,6 +189,57 @@ impl TextInput {
 
     fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
         self.move_to(self.content.len(), window, cx);
+    }
+
+    fn word_left(&mut self, _: &WordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(word_before(&self.content, self.cursor_offset()), window, cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(word_after(&self.content, self.cursor_offset()), window, cx);
+    }
+
+    fn select_word_left(&mut self, _: &SelectWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(word_before(&self.content, self.cursor_offset()), window, cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(word_after(&self.content, self.cursor_offset()), window, cx);
+    }
+
+    fn select_to_start(&mut self, _: &SelectToStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(0, window, cx);
+    }
+
+    fn select_to_end(&mut self, _: &SelectToEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.content.len(), window, cx);
+    }
+
+    /// Deletes the selection, or from the cursor to `to`.
+    fn delete_to(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_range.is_empty() {
+            if to == self.cursor_offset() {
+                window.play_system_bell();
+                return;
+            }
+            self.select_to(to, window, cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_to(word_before(&self.content, self.cursor_offset()), window, cx);
+    }
+
+    fn delete_word_right(&mut self, _: &DeleteWordRight, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_to(word_after(&self.content, self.cursor_offset()), window, cx);
+    }
+
+    /// Deletes back to the start of the cursor's line.
+    fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.cursor_offset();
+        let start = self.content[..at].rfind('\n').map_or(0, |i| i + 1);
+        self.delete_to(start, window, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -868,6 +928,15 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_up))
             .on_action(cx.listener(Self::select_down))
             .on_action(cx.listener(Self::newline))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
+            .on_action(cx.listener(Self::delete_to_start))
+            .on_action(cx.listener(Self::select_to_start))
+            .on_action(cx.listener(Self::select_to_end))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -942,5 +1011,63 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-enter", Newline, Some("TextInput")),
         KeyBinding::new("cmd-up", Home, Some("TextInput")),
         KeyBinding::new("cmd-down", End, Some("TextInput")),
+        KeyBinding::new("alt-left", WordLeft, Some("TextInput")),
+        KeyBinding::new("alt-right", WordRight, Some("TextInput")),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, Some("TextInput")),
+        KeyBinding::new("alt-shift-right", SelectWordRight, Some("TextInput")),
+        KeyBinding::new("alt-backspace", DeleteWordLeft, Some("TextInput")),
+        KeyBinding::new("alt-delete", DeleteWordRight, Some("TextInput")),
+        KeyBinding::new("cmd-backspace", DeleteToStart, Some("TextInput")),
+        KeyBinding::new("cmd-shift-left", SelectToStart, Some("TextInput")),
+        KeyBinding::new("cmd-shift-right", SelectToEnd, Some("TextInput")),
+        KeyBinding::new("cmd-shift-up", SelectToStart, Some("TextInput")),
+        KeyBinding::new("cmd-shift-down", SelectToEnd, Some("TextInput")),
+        KeyBinding::new("ctrl-a", Home, Some("TextInput")),
+        KeyBinding::new("ctrl-e", End, Some("TextInput")),
     ]);
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Where ⌥← lands from `at`: back over anything that isn't a word, then to
+/// the start of the word before.
+fn word_before(text: &str, at: usize) -> usize {
+    let mut chars = text[..at].char_indices().rev().peekable();
+    while chars.next_if(|(_, c)| !is_word(*c)).is_some() {}
+    let mut start = 0;
+    while let Some((i, _)) = chars.next_if(|(_, c)| is_word(*c)) {
+        start = i;
+    }
+    start
+}
+
+/// Where ⌥→ lands from `at`: over anything that isn't a word, then to the
+/// end of the word after.
+fn word_after(text: &str, at: usize) -> usize {
+    let mut chars = text[at..].char_indices().peekable();
+    while chars.next_if(|(_, c)| !is_word(*c)).is_some() {}
+    while chars.next_if(|(_, c)| is_word(*c)).is_some() {}
+    chars.peek().map_or(text.len(), |(i, _)| at + i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words() {
+        let t = "make it  slower, please";
+        assert_eq!(word_before(t, t.len()), 17);
+        assert_eq!(word_before(t, 17), 9);
+        assert_eq!(word_before(t, 7), 5);
+        assert_eq!(word_before(t, 2), 0);
+        assert_eq!(word_before("  ", 2), 0);
+        assert_eq!(word_after(t, 0), 4);
+        assert_eq!(word_after(t, 4), 7);
+        assert_eq!(word_after(t, 7), 15);
+        assert_eq!(word_after(t, 15), t.len());
+        assert_eq!(word_after(t, t.len()), t.len());
+    }
 }

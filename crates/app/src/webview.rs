@@ -9,12 +9,13 @@
 //! layer: GPUI can't draw over the webview's rectangle.
 
 use std::cell::{Cell, RefCell};
+use std::sync::OnceLock;
 
 use async_channel::Sender;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
+use objc2::runtime::{AnyObject, Bool, Imp, NSObject, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSEventModifierFlags, NSView};
 use objc2_foundation::{
     NSNumber, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
 };
@@ -132,6 +133,50 @@ fn gpui_view(window: &gpui::Window) -> Option<Retained<NSView>> {
     unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }
 }
 
+/// GPUI's own `performKeyEquivalent:`, which [`key_equivalent`] wraps.
+static GPUI_KEY_EQUIVALENT: OnceLock<Imp> = OnceLock::new();
+
+type KeyEquivalent = unsafe extern "C-unwind" fn(&NSView, Sel, &NSEvent) -> Bool;
+
+/// GPUI's view is offered every key equivalent before the page is, even
+/// while the page has the keyboard, and it runs keys without ⌘ or ⌃, such
+/// as ⌥← or ⌥⌫, through its own text input. WebKit then gets no editing
+/// command for them and types the key's raw character into the page's
+/// field. While a page has the keyboard, those keys skip GPUI; ⌘ and ⌃
+/// shortcuts still reach it.
+unsafe extern "C-unwind" fn key_equivalent(this: &NSView, sel: Sel, event: &NSEvent) -> Bool {
+    let page_has_keyboard = this.window().and_then(|w| w.firstResponder()).is_some_and(|r| {
+        r.downcast_ref::<NSView>()
+            .is_some_and(|v| !std::ptr::eq(v, this) && v.isDescendantOf(this))
+    });
+    let shortcut = event
+        .modifierFlags()
+        .intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control);
+    if page_has_keyboard && !shortcut {
+        return Bool::NO;
+    }
+    let Some(&gpui) = GPUI_KEY_EQUIVALENT.get() else {
+        return Bool::NO;
+    };
+    // SAFETY: it is the method's original implementation, of this type.
+    unsafe { std::mem::transmute::<Imp, KeyEquivalent>(gpui)(this, sel, event) }
+}
+
+/// Puts [`key_equivalent`] in front of GPUI's view's own, once.
+fn wrap_key_equivalent(gpui_view: &NSView) {
+    GPUI_KEY_EQUIVALENT.get_or_init(|| {
+        let method = gpui_view
+            .class()
+            .instance_method(sel!(performKeyEquivalent:))
+            .expect("NSView has performKeyEquivalent:");
+        // SAFETY: the replacement has the method's signature, and the
+        // original it returns is kept for the replacement to call.
+        unsafe {
+            method.set_implementation(std::mem::transmute::<KeyEquivalent, Imp>(key_equivalent))
+        }
+    });
+}
+
 /// Gives the keyboard to GPUI's view if anything else in the window has it.
 /// AppKit only moves first responder to a view that accepts it on a click,
 /// and GPUI's view doesn't, so once a page has the keyboard a click on GPUI
@@ -161,6 +206,7 @@ impl WebView {
             MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("not on the main thread"))?;
         let parent =
             gpui_view(window).ok_or_else(|| anyhow::anyhow!("the window has no AppKit view"))?;
+        wrap_key_equivalent(&parent);
         unsafe {
             let container = Passthrough::alloc(mtm).set_ivars(PassthroughIvars {
                 hot: RefCell::new(vec![]),
