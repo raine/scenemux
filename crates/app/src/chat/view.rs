@@ -737,6 +737,15 @@ impl Pacing {
 
 // ---------- Rendering ----------
 
+/// A PNG's width and height, from its header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(..8)? != b"\x89PNG\r\n\x1a\n" || bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let be = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    Some((be(16)?, be(20)?))
+}
+
 fn muted(s: impl Into<SharedString>) -> gpui::Div {
     div().text_color(theme_now().tx3).child(s.into())
 }
@@ -1350,9 +1359,14 @@ impl ChatPanel {
             .cursor_pointer()
             .when(i > 0, |d| d.mt(px(4.)).pt(px(10.)).border_t_1().border_color(t.line))
             .children(shot.map(|s| {
-                div().rounded(px(5.)).border_1().border_color(t.line).overflow_hidden().child(
-                    img(s).max_w_full().max_h(px(160.)).object_fit(ObjectFit::Contain),
-                )
+                // As tall as the screenshot at the card's width, up to 160:
+                // a thin region gets a thin box.
+                let shot = img(s.clone()).w_full().max_h(px(160.)).object_fit(ObjectFit::Contain);
+                let shot = match png_size(s.bytes()) {
+                    Some((w, h)) if w > 0 && h > 0 => shot.aspect_ratio(w as f32 / h as f32),
+                    _ => shot,
+                };
+                div().rounded(px(5.)).border_1().border_color(t.line).overflow_hidden().child(shot)
             }))
             .children(text.map(|s| div().line_height(relative(1.5)).child(s)))
             .child(
@@ -1808,6 +1822,15 @@ fn render_block(block: &Block, window: &Window, sel: &Selection, mono: &SharedSt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_size_reads_the_header() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend(2218u32.to_be_bytes());
+        png.extend(134u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((2218, 134)));
+        assert_eq!(png_size(b"GIF89a"), None);
+    }
 
     #[test]
     fn text_deltas_are_joined() {
