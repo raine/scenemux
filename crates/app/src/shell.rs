@@ -565,13 +565,15 @@ fn name(path: &Path) -> String {
 
 /// Where a scene's folder is: its parent, with `~` for the home directory.
 fn place(path: &Path) -> String {
-    let Some(dir) = path.parent().and_then(Path::parent) else {
-        return String::new();
-    };
-    match std::env::home_dir().and_then(|h| dir.strip_prefix(&h).ok().map(Path::to_path_buf)) {
+    path.parent().and_then(Path::parent).map(tilde).unwrap_or_default()
+}
+
+/// `path` with `~` for the home directory.
+pub fn tilde(path: &Path) -> String {
+    match std::env::home_dir().and_then(|h| path.strip_prefix(&h).ok().map(Path::to_path_buf)) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => format!("~/{}", rest.display()),
-        None => dir.display().to_string(),
+        None => path.display().to_string(),
     }
 }
 

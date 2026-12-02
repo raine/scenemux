@@ -2,7 +2,7 @@
 //! `build` in a child process, with its progress.
 
 use std::io::{BufRead, BufReader, Read as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -137,6 +137,15 @@ fn output_path(kind: Kind, line: &str) -> PathBuf {
         _ => line,
     };
     PathBuf::from(path.trim())
+}
+
+/// Shows `path` in Finder, or the nearest folder above it that exists.
+fn reveal(path: &Path) {
+    if path.exists() {
+        let _ = Command::new("open").arg("-R").arg(path).spawn();
+    } else if let Some(dir) = path.ancestors().skip(1).find(|d| d.is_dir()) {
+        let _ = Command::new("open").arg(dir).spawn();
+    }
 }
 
 fn slug(s: &str) -> String {
@@ -503,20 +512,38 @@ impl SceneView {
                 format!("out/{stem}.html")
             }
         };
+        // The command writes `out` beside the scene.
+        let full = self.scene.parent().map(|d| d.join(&out)).unwrap_or_else(|| PathBuf::from(&out));
+        let (dir, file) = match (full.parent(), full.file_name()) {
+            (Some(d), Some(f)) => (format!("{}/", crate::shell::tilde(d)), f.to_string_lossy().to_string()),
+            _ => (String::new(), out.clone()),
+        };
         body = body.child(label("Output")).child(
             div()
+                .id("rout")
+                .tooltip(ui::tip("Show in Finder"))
                 .flex()
                 .items_center()
+                .gap(px(6.))
                 .h(px(28.))
                 .px(px(9.))
                 .rounded(px(6.))
                 .border_1()
                 .border_color(t.line)
                 .bg(t.panel)
+                .cursor_pointer()
                 .font_family(self.mono.clone())
                 .text_size(px(11.5))
                 .text_color(t.tx2)
-                .child(out),
+                .child(ui::icon("folder", 12., t.tx3))
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .child(div().min_w_0().truncate().text_color(t.tx3).child(dir))
+                        .child(div().flex_none().child(file)),
+                )
+                .on_click(move |_, _, _| reveal(&full)),
         );
         let locked = self.job.as_ref().is_some_and(Job::running);
         let body = div().child(body.when(locked, |d| d.opacity(0.45)));
