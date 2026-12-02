@@ -1522,15 +1522,34 @@ impl ChatPanel {
                     } else {
                         "Waiting for screenshots"
                     };
-                    let mut summary = m.text.lines().next().unwrap_or_default().to_string();
-                    if !m.notes.is_empty() {
-                        let n = m.notes.len();
-                        let notes = format!("{n} note{}", if n == 1 { "" } else { "s" });
-                        summary = if summary.is_empty() { notes } else { format!("{summary} · {notes}") };
-                    }
+                    let notes = m.notes.iter().map(|n| {
+                        let chip = Chip {
+                            id: n.id.clone(),
+                            t: n.t,
+                            region: n.region,
+                        };
+                        let thumb = match &n.shot.status {
+                            ShotStatus::Done => img(n.shot.path.clone())
+                                .h(px(20.))
+                                .max_w(px(36.))
+                                .object_fit(ObjectFit::Contain)
+                                .rounded_sm()
+                                .into_any_element(),
+                            ShotStatus::Rendering => muted("…").into_any_element(),
+                            ShotStatus::Failed { .. } => ui::icon("warn", 12., t.err).into_any_element(),
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(div().flex_none().child(thumb))
+                            .child(div().flex_none().text_color(t.note).child(chip.label()))
+                            .child(div().min_w_0().truncate().text_color(t.tx).child(n.text.trim().to_string()))
+                    });
                     div()
                         .flex()
-                        .items_center()
+                        .items_start()
                         .gap(px(8.))
                         .min_w_0()
                         .pl(px(10.))
@@ -1541,8 +1560,20 @@ impl ChatPanel {
                         .border_1()
                         .border_color(t.line2)
                         .text_size(px(12.))
-                        .child(div().flex_none().text_color(t.tx3).child(status))
-                        .child(div().flex_1().min_w_0().truncate().text_color(t.tx).child(summary))
+                        .child(div().flex_none().py(px(3.)).text_color(t.tx3).child(status))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .py(px(3.))
+                                .when(!m.text.is_empty(), |d| {
+                                    d.child(div().line_clamp(3).text_color(t.tx).child(m.text.clone()))
+                                })
+                                .children(notes),
+                        )
                         .child(
                             ui::ib_sm(SharedString::from(format!("unqueue-{id}")), "x", &t)
                                 .tooltip(ui::tip("Remove"))
