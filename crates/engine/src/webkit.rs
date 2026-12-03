@@ -362,6 +362,27 @@ return JSON.stringify({
   dpr: devicePixelRatio, width: innerWidth, height: innerHeight,
 });"#;
 
+/// Decodes every image the page uses, in `<img>` elements and in CSS
+/// (backgrounds, masks, border images, list markers, pseudo-elements), so
+/// no frame is painted before its images are.
+const DECODE_IMAGES: &str = r#"
+const urls = new Set();
+const props = ['background-image', 'mask-image', '-webkit-mask-image', 'border-image-source', 'list-style-image', 'content'];
+for (const el of document.querySelectorAll('*')) {
+  for (const pseudo of [null, '::before', '::after']) {
+    const cs = getComputedStyle(el, pseudo);
+    for (const p of props) {
+      for (const m of cs.getPropertyValue(p).matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/g)) urls.add(m[2]);
+    }
+  }
+}
+const decode = (im) => im.decode().catch(() => {});
+await Promise.all([
+  ...[...document.images].map(decode),
+  ...[...urls].map((u) => { const im = new Image(); im.src = u; return decode(im); }),
+]);
+return null;"#;
+
 impl Renderer for WebKitRenderer {
     type Capture = Snapshot;
 
@@ -376,6 +397,10 @@ impl Renderer for WebKitRenderer {
         if dpr != SCALE as f64 {
             bail!("the page's devicePixelRatio is {dpr}, not {SCALE}");
         }
+        self.call(DECODE_IMAGES).await.context("decoding the scene's images")?;
+        // The page has never been painted: the first paint can leave an
+        // image blank while WebKit decodes it, so it isn't a frame's.
+        self.capture().await.context("painting the scene")?;
         Ok(SceneMeta::from_json(&v))
     }
 
