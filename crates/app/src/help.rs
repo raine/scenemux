@@ -10,6 +10,7 @@ pub const SECTIONS: &[(&str, &[(&str, &[&str])])] = &[
             ("Step a second", &["⇧←", "⇧→"]),
             ("Previous / next segment", &["[", "]"]),
             ("Set range in / out", &["I", "O"]),
+            ("Draw a range on the timeline", &["⇧", "Drag"]),
             ("Loop segment / clear range", &["L"]),
             ("Clear range", &["Esc"]),
             ("Slower / faster", &[",", "."]),

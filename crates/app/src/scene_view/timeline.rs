@@ -324,9 +324,9 @@ impl SceneView {
         row
     }
 
-    /// A press on the timeline. On the ruler it grabs a range handle, the
-    /// playhead (within 7 px), or starts a range; on the segments it
-    /// scrubs, and a double-click loops the segment.
+    /// A press on the timeline. On the ruler it grabs a range handle; a
+    /// press with Shift starts a range; anything else scrubs, and a
+    /// double-click on the segments loops the segment.
     fn on_timeline_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let Some(at) = self.time_at(e.position.x) else {
             return;
@@ -345,7 +345,7 @@ impl SceneView {
         let drag = match self.range {
             Some((a, _)) if on_ruler && near(a, 5.5) => TlDrag::End { start: true },
             Some((_, z)) if on_ruler && near(z, 5.5) => TlDrag::End { start: false },
-            _ if !on_ruler || near(self.current_t(), 7.) => TlDrag::Scrub,
+            _ if !e.modifiers.shift => TlDrag::Scrub,
             _ => TlDrag::Range {
                 anchor: at,
                 from: e.position.x,

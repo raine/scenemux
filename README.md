@@ -108,8 +108,9 @@ sidebar's scenes, in `~/Library/Application Support/scenemux/`.
 - Space plays, ←/→ step a frame (⇧: a second), [ and ] jump between segments,
   L loops the current one (or double-click it on the timeline), and , and .
   slow playback down or speed it up.
-- Drag on the ruler to loop any range, and drag its ends to adjust it. I and
-  O set the range's start and end at the playhead; Esc clears it.
+- Drag on the timeline to scrub. Shift-drag loops any range, and dragging its
+  ends on the ruler adjusts it. I and O set the range's start and end at the
+  playhead; Esc clears it.
 - ⌘= and ⌘− zoom the stage, ⌘0 fits it, and drag or scroll pans a zoomed
   scene. Hold Z to see the scene at 100% around the pointer.
 - The scene reloads in place when it or any file it loaded changes, and lands
