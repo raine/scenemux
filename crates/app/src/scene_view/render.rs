@@ -157,6 +157,14 @@ fn slug(s: &str) -> String {
 }
 
 impl SceneView {
+    /// The video's file name without `.mp4`: the scene's `window.NAME`, or
+    /// the scene file's name, as `scenemux video` picks it.
+    fn video_name(&self) -> String {
+        self.meta.as_ref().and_then(|m| m.name.clone()).unwrap_or_else(|| {
+            self.scene.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+        })
+    }
+
     /// The span a video renders: its start, end and a suffix for its name.
     fn render_span(&self) -> (f64, f64, Option<String>) {
         let (dur, t) = (self.meta.as_ref().map_or(0.0, |m| m.duration), self.current_t());
@@ -189,8 +197,7 @@ impl SceneView {
                 let fps = self.render_fps();
                 let mut args = vec!["video".into(), scene];
                 if let Some(s) = suffix {
-                    let stem = self.scene.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                    args.extend(["--name".into(), format!("{stem}-{s}")]);
+                    args.extend(["--name".into(), format!("{}-{s}", self.video_name())]);
                     args.extend(["--start".into(), notes::js_number(a)]);
                     args.extend(["--frames".into(), (((b - a) * fps).round() as usize).max(1).to_string()]);
                 }
@@ -500,10 +507,10 @@ impl SceneView {
         let out = match s.kind {
             Kind::Video => {
                 let (_, _, suffix) = self.render_span();
-                let stem = self.scene.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let name = self.video_name();
                 match suffix {
-                    Some(x) => format!("out/{stem}-{x}.mp4"),
-                    None => format!("out/{stem}.mp4"),
+                    Some(x) => format!("out/{name}-{x}.mp4"),
+                    None => format!("out/{name}.mp4"),
                 }
             }
             Kind::Still => format!("out/still-{}.png", notes::js_number(round3(now))),

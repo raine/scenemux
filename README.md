@@ -71,6 +71,7 @@ A scene is a 1920×1080 HTML page that defines:
 | `ready`                  |          | Promise: fonts and assets loaded, first frame drawn    |
 | `FPS`                    |          | Frame rate for the player and render (60)              |
 | `SEGMENTS`               |          | `[{ id, label, start, end }]` for the timeline         |
+| `NAME`                   |          | The video's file name without `.mp4` (the scene's)     |
 | `inspect(rect \| null)`  |          | Extra lines for annotations, e.g. the camera shot      |
 
 `seek` must depend on `t` alone: the renderer seeks frames out of order

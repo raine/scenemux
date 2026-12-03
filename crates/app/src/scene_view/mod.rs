@@ -105,6 +105,8 @@ struct Meta {
     fps: f64,
     segments: Vec<Segment>,
     title: String,
+    /// `window.NAME`: what a render of the scene is called.
+    name: Option<String>,
 }
 
 fn parse_meta(v: &Value) -> Meta {
@@ -126,6 +128,10 @@ fn parse_meta(v: &Value) -> Meta {
         fps: v["fps"].as_f64().filter(|f| *f > 0.0).unwrap_or(60.0),
         segments,
         title: v["title"].as_str().unwrap_or("").to_string(),
+        name: v["name"]
+            .as_str()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty()),
     }
 }
 

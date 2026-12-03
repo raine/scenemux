@@ -86,7 +86,7 @@ enum Cmd {
     /// Render out/<name>.mp4
     Video {
         scene: Option<PathBuf>,
-        /// Output name (the scene's file name)
+        /// Output name (the scene's window.NAME, else its file name)
         #[arg(long)]
         name: Option<String>,
         /// Frames per second (the scene's FPS, else 60)

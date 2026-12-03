@@ -30,6 +30,10 @@ The scene is a 1920×1080 page that defines:
 - `window.FPS`: frames per second for the player and the render (60).
 - `window.SEGMENTS`: `[{ id, label, start, end }]`, the beats shown on the
   player's timeline.
+- `window.NAME`: the video's file name without `.mp4`, for `scenemux video`
+  and the app's Render (`out/<NAME>.mp4`). Defaults to the scene file's name.
+  When the project or user names its videos a certain way (check the
+  project's agent docs), set it from the start.
 - `window.inspect(rect | null)`: extra lines for annotations, such as the
   camera shot. `rect` is `{ x, y, w, h }` in frame coordinates. The player
   adds the element under the region itself.

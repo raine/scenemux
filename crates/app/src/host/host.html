@@ -239,7 +239,7 @@ async function mount(next, g) {
   frame = next; loading = null; gen = g;
   fit();
   renderMarks();
-  post({ type: 'ready', gen: g, duration: scene.duration, fps: FPS, segments, title: w.document.title ?? '' });
+  post({ type: 'ready', gen: g, duration: scene.duration, fps: FPS, segments, title: w.document.title ?? '', name: typeof w.NAME === 'string' ? w.NAME : null });
   postState();
   if (playing) { if (ticking) clock.reset(t); else startLoop(); }
 }

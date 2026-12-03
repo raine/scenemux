@@ -33,6 +33,9 @@ pub struct SceneMeta {
     pub fps: Option<f64>,
     /// `window.SEGMENTS`, the entries that parse.
     pub segments: Vec<Segment>,
+    /// `window.NAME`, the video's file name without `.mp4`, if it's a
+    /// non-empty string.
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -72,6 +75,11 @@ impl SceneMeta {
             duration: num("duration"),
             fps: num("fps").filter(|f| *f > 0.0),
             segments,
+            name: v
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty()),
         }
     }
 }
@@ -389,6 +397,11 @@ mod tests {
             SceneMeta::from_json(&serde_json::json!({"fps": 0})).fps,
             None
         );
+        assert_eq!(m.name, None);
+        let named = |v| SceneMeta::from_json(&serde_json::json!({ "name": v })).name;
+        assert_eq!(named(serde_json::json!(" release-0.41 ")), Some("release-0.41".into()));
+        assert_eq!(named(serde_json::json!("")), None);
+        assert_eq!(named(serde_json::json!(3)), None);
     }
 
     #[test]

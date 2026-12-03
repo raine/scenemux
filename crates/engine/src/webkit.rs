@@ -358,6 +358,7 @@ const num = (x) => typeof x === 'number' && isFinite(x) ? x : null;
 return JSON.stringify({
   duration: num(window.DURATION), fps: num(window.FPS),
   segments: Array.isArray(window.SEGMENTS) ? window.SEGMENTS : [],
+  name: typeof window.NAME === 'string' ? window.NAME : null,
   dpr: devicePixelRatio, width: innerWidth, height: innerHeight,
 });"#;
 

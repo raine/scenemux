@@ -24,7 +24,8 @@ pub const DEFAULT_CRF: f64 = 14.0;
 
 #[derive(Clone, Debug, Default)]
 pub struct VideoOptions {
-    /// Output name without `.mp4`; the scene's name by default.
+    /// Output name without `.mp4`; by default the scene's `window.NAME`,
+    /// else the scene file's name.
     pub name: Option<String>,
     /// Frames per second; the scene's `FPS`, else 60.
     pub fps: Option<f64>,
@@ -70,11 +71,15 @@ fn validate(o: &VideoOptions) -> Result<()> {
         bail!("--frames must be at least 1");
     }
     if let Some(n) = &o.name
-        && (n.is_empty() || n.contains('/') || n == "." || n == "..")
+        && !is_file_name(n)
     {
         bail!("--name must be a file name");
     }
     Ok(())
+}
+
+fn is_file_name(n: &str) -> bool {
+    !(n.is_empty() || n.contains('/') || n == "." || n == "..")
 }
 
 /// How many frames to render: `--frames`, or up to the scene's end.
@@ -140,11 +145,6 @@ pub fn video<B: Backend>(
 ) -> Result<PathBuf> {
     validate(o)?;
     let dir = scene::out_dir(scene_file);
-    let name = o
-        .name
-        .clone()
-        .unwrap_or_else(|| scene::scene_stem(scene_file));
-    let out = dir.join(format!("{name}.mp4"));
     let start = o.start.unwrap_or(0.0);
     let timeouts = o.render.timeouts;
     let served = Served::new(scene_file, o.render.root.as_deref())?;
@@ -162,6 +162,13 @@ pub fn video<B: Backend>(
     )?;
     served.warn_missing();
     let meta = &metas[0];
+    let name = match (&o.name, &meta.name) {
+        (Some(n), _) => n.clone(),
+        (None, Some(n)) if is_file_name(n) => n.clone(),
+        (None, Some(n)) => bail!("the scene's window.NAME {n:?} isn't a file name"),
+        (None, None) => scene::scene_stem(scene_file),
+    };
+    let out = dir.join(format!("{name}.mp4"));
     let fps = o.fps.or(meta.fps).unwrap_or(DEFAULT_FPS);
     let total = frame_count(o.frames, meta.duration, start, fps)?;
     let workers = opening.min(total);
