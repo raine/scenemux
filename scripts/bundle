@@ -2,10 +2,10 @@
 # Builds Scenemux.app from this checkout and prints its path on stdout:
 # target/release/Scenemux.app, or target/debug/Scenemux.app with --debug.
 #
-# The bundle holds macos/Info.plist with the version added, the scenemux
-# binary (app and CLI in one) and an icon set rendered from
-# macos/app-icon.png. It is ad-hoc signed, which is enough to run a copy
-# built on this Mac; it isn't signed for distribution or notarized.
+# The bundle holds the scenemux binary (app and CLI in one) and the app
+# icon, assembled by scripts/assemble-macos-app. It is ad-hoc signed, which
+# is enough to run a copy built on this Mac; scripts/release-macos signs and
+# notarizes for distribution.
 set -euo pipefail
 
 usage() {
@@ -23,9 +23,9 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 out="$target_dir/$profile/Scenemux.app"
 
-version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)"
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/crates/scenemux/Cargo.toml" | head -n 1)"
 if [[ -z $version ]]; then
-  echo "bundle: no version in Cargo.toml" >&2
+  echo "bundle: no version in crates/scenemux/Cargo.toml" >&2
   exit 1
 fi
 
@@ -37,31 +37,7 @@ cargo build "${cargo_args[@]}" >&2
 
 staging="$(mktemp -d "$target_dir/$profile/.bundle.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
-app="$staging/Scenemux.app"
-contents="$app/Contents"
-mkdir -p "$contents/MacOS" "$contents/Resources"
-
-cp "$target_dir/$profile/scenemux" "$contents/MacOS/scenemux"
-chmod 755 "$contents/MacOS/scenemux"
-cp "$root/macos/Info.plist" "$contents/Info.plist"
-plutil -insert CFBundleShortVersionString -string "$version" "$contents/Info.plist"
-plutil -insert CFBundleVersion -string "$version" "$contents/Info.plist"
-plutil -lint "$contents/Info.plist" >/dev/null
-
-# The icon set macOS expects, scaled down from the 1024 px master.
-iconset="$staging/AppIcon.iconset"
-mkdir "$iconset"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$root/macos/app-icon.png" \
-    --out "$iconset/icon_${size}x${size}.png" >/dev/null
-  double=$((size * 2))
-  sips -z "$double" "$double" "$root/macos/app-icon.png" \
-    --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$contents/Resources/AppIcon.icns"
-
-# Codesign rejects bundles carrying Finder metadata or resource forks.
-xattr -cr "$app"
+app="$("$root/scripts/assemble-macos-app" "$target_dir/$profile/scenemux" "$version" "$staging")"
 identifier="$(plutil -extract CFBundleIdentifier raw "$root/macos/Info.plist")"
 codesign --force --identifier "$identifier" --sign - "$app" >&2
 codesign --verify --strict "$app"

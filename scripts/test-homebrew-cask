@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Checks the generated Homebrew cask: Ruby syntax, the disk image URL and
+# checksum, the linked command, and that zap leaves the user's scene state.
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+generate="$script_dir/homebrew-cask"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+expect() {
+  grep -qF -- "$1" "$tmp/scenemux.rb" || fail "cask lacks: $1"
+}
+
+sha=$(printf '%064d' 1)
+printf '%s  Scenemux-1.2.3-arm64.dmg\n' "$sha" >"$tmp/dmg.sha256"
+url='https://example.com/releases/v#{version}/Scenemux-#{version}-arm64.dmg'
+homepage=https://example.com/scenemux
+
+"$generate" 1.2.3 "$tmp/dmg.sha256" "$url" "$homepage" >"$tmp/scenemux.rb"
+ruby -c "$tmp/scenemux.rb" >/dev/null || fail "cask is not valid Ruby"
+
+expect 'cask "scenemux" do'
+expect 'version "1.2.3"'
+expect "sha256 \"$sha\""
+expect "url \"$url\""
+expect "homepage \"$homepage\""
+expect 'depends_on arch: :arm64'
+expect 'app "Scenemux.app"'
+expect 'binary "#{appdir}/Scenemux.app/Contents/MacOS/scenemux"'
+
+# Evaluates the cask with a stand-in DSL. zap may remove only preferences,
+# caches and saved state, never scene state or chats.
+identifier=$(/usr/bin/plutil -extract CFBundleIdentifier raw "$script_dir/../macos/Info.plist")
+ruby -e '
+  class Cask
+    def zap(**directives); @zap = directives; end
+    def method_missing(*); end
+    def respond_to_missing?(*); true; end
+  end
+  def cask(_name, &block)
+    cask = Cask.new
+    cask.instance_eval(&block)
+    zap = cask.instance_variable_get(:@zap) or abort "cask has no zap stanza"
+    abort "zap does more than trash" unless zap.keys == [:trash]
+    identifier = ARGV.fetch(1)
+    allowed = [
+      "~/Library/Caches/#{identifier}",
+      "~/Library/Preferences/#{identifier}.plist",
+      "~/Library/Saved Application State/#{identifier}.savedState",
+    ]
+    zap.fetch(:trash).each do |path|
+      abort "zap removes #{path}" unless allowed.include?(path)
+    end
+  end
+  load ARGV[0]
+' "$tmp/scenemux.rb" "$identifier" || fail "zap stanza is not limited to preferences, caches and saved state"
+if grep -q 'Application Support' "$tmp/scenemux.rb"; then
+  fail "cask removes user data"
+fi
+
+reject() {
+  if "$generate" "$@" >/dev/null 2>&1; then
+    fail "accepted invalid input: $*"
+  fi
+}
+reject v1.2.3 "$tmp/dmg.sha256" "$url" "$homepage"
+reject 1.2.3-rc.1 "$tmp/dmg.sha256" "$url" "$homepage"
+reject 1.2.3 "$tmp/dmg.sha256" "$url"
+reject 1.2.3 "$tmp/missing.sha256" "$url" "$homepage"
+reject 1.2.3 "$tmp/dmg.sha256" "http://example.com/x.dmg" "$homepage"
+reject 1.2.3 "$tmp/dmg.sha256" 'https://example.com/"x.dmg' "$homepage"
+reject 1.2.3 "$tmp/dmg.sha256" "$url" ''
+printf 'not-a-checksum  Scenemux.dmg\n' >"$tmp/bad.sha256"
+reject 1.2.3 "$tmp/bad.sha256" "$url" "$homepage"
+
+echo "ok: cask installs the arm64 disk image, links scenemux and zaps only preferences, caches and saved state; invalid versions, checksums and URLs rejected"

@@ -23,14 +23,39 @@ the video into a single standalone HTML file.
 ## Install
 
 ```sh
-git clone <this repo> ~/code/scenemux
+curl -fsSL https://raw.githubusercontent.com/raine/scenemux/main/install.sh | sh
+```
+
+Release builds need an Apple silicon Mac. The script installs
+`Scenemux.app` in `/Applications` (or `~/Applications` when `/Applications`
+isn't writable) and links the `scenemux` command into `~/.local/bin`; make
+sure that directory is on your `PATH`. Run it again to update. With Homebrew,
+instead:
+
+```sh
+brew install --cask raine/scenemux/scenemux
+```
+
+To install from the disk image, download the `.dmg` from the
+[latest release](https://github.com/raine/scenemux/releases/latest) and drag
+Scenemux into Applications. The disk image doesn't install the `scenemux`
+command; link it yourself:
+
+```sh
+ln -s /Applications/Scenemux.app/Contents/MacOS/scenemux ~/.local/bin/scenemux
+```
+
+### From source
+
+```sh
+git clone https://github.com/raine/scenemux ~/code/scenemux
 cd ~/code/scenemux
 just install-app        # or scripts/install
 ```
 
 This builds `Scenemux.app`, copies it to `/Applications`, and symlinks
 `~/.local/bin/scenemux` to the binary inside the bundle so the CLI and app
-stay in sync. Make sure `~/.local/bin` is on your `PATH`.
+stay in sync.
 
 Use `--app-dir` and `--bin-dir` to install elsewhere (the script only
 overwrites an existing Scenemux install).

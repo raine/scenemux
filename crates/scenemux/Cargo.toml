@@ -1,7 +1,8 @@
 [package]
 name = "scenemux"
 description = "HTML scenes rendered as video"
-version.workspace = true
+# The release version: the app bundle's, and the vVERSION tag's.
+version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 

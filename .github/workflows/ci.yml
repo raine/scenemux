@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The release workflow runs CI before publishing.
+  workflow_call:
+  workflow_dispatch:
+
+# A called workflow sees its caller's name in github.workflow, which keeps a
+# release's CI from cancelling, or being cancelled by, CI for the same ref.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      # The WebKit tests encode video with ffmpeg.
+      - run: brew install ffmpeg
+      - run: cargo build --locked -p scenemux
+      - run: just test
+      - run: just test-scripts
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh scripts/*
