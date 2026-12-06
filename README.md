@@ -1,30 +1,26 @@
 # scenemux
 
-Make videos from HTML. A scene is one page that can draw any moment on
-request. scenemux plays it in a desktop app with a chat beside it for the
-agent working on it, renders it frame by frame to MP4, and packs it into a
-single HTML file.
+Make product demos and release videos from HTML. Reuse your app's own
+stylesheets or HTML mocks, animate them on a timeline, and move a camera
+over them.
 
-It's built for product demos and release videos that reuse the product's own
-UI: link the app's stylesheet or an HTML mock, animate it from a timeline, and
-move a camera over it.
+You describe and iterate on the video with an AI coding agent while watching
+it live in a macOS desktop app. When it looks right, export an MP4 or pack
+the video into a single standalone HTML file.
 
 ## Requirements
 
-- macOS 13.3 or later. Rendering uses the system WebKit and has to run in a
-  logged-in desktop session: a locked screen is fine, a bare SSH session
-  isn't.
-- [ffmpeg](https://ffmpeg.org) for `scenemux video`.
-- [uv](https://docs.astral.sh/uv/) (`uvx`) for `scenemux build --subset`,
-  which runs fonttools.
-- [Claude Code](https://claude.com/claude-code) (`claude`) or
-  [pi](https://github.com/badlogic/pi-mono) (`pi`) for the chat.
-- Rust, to build it. rustup installs the version pinned in
-  `rust-toolchain.toml`.
+- **macOS 13.3+** — rendering uses the system WebKit.
+- **[ffmpeg](https://ffmpeg.org)** — for MP4 export (`scenemux video`).
+- **[uv](https://docs.astral.sh/uv/)** (`uvx`) — for `scenemux build --subset`
+  (runs `fonttools`).
+- **[Claude Code](https://claude.com/claude-code)** (`claude`) or
+  **[pi](https://github.com/badlogic/pi-mono)** (`pi`) — for the built-in
+  agent chat.
+- **Rust** — to build from source (`rustup` installs the version pinned in
+  `rust-toolchain.toml`).
 
 ## Install
-
-Build the app and install it:
 
 ```sh
 git clone <this repo> ~/code/scenemux
@@ -32,21 +28,136 @@ cd ~/code/scenemux
 just install-app        # or scripts/install
 ```
 
-This builds a release `Scenemux.app`, copies it to `/Applications` and links
-`~/.local/bin/scenemux` to the binary inside it, so the `scenemux` command
-and the app are the same build. Put `~/.local/bin` on your PATH. The script
-only replaces an earlier Scenemux install. `--app-dir` and `--bin-dir` pick
-other places.
+This builds `Scenemux.app`, copies it to `/Applications`, and symlinks
+`~/.local/bin/scenemux` to the binary inside the bundle so the CLI and app
+stay in sync. Make sure `~/.local/bin` is on your `PATH`.
 
-`just app` (or `scripts/bundle`) only builds the bundle, at
-`target/release/Scenemux.app`. The bundle is ad-hoc signed, so it runs on the
-Mac that built it but isn't meant to be copied to others.
+Use `--app-dir` and `--bin-dir` to install elsewhere (the script only
+overwrites an existing Scenemux install).
 
-Without the bundle, `cargo install --path crates/scenemux` installs the
-command alone. `scenemux open` then runs the app from that binary, without
-the app's name and icon in the Dock.
+Other build options:
 
-## Use
+- **Bundle only:** `just app` (or `scripts/bundle`) builds
+  `target/release/Scenemux.app`. It is ad-hoc signed, so it runs on the Mac
+  that built it rather than being copied to others.
+- **CLI only:** `cargo install --path crates/scenemux` installs just the
+  binary. `scenemux open` still launches the desktop window, without the
+  Dock name and icon.
+
+## Quick start
+
+Two ways to start a video:
+
+- **In the app:** Open `Scenemux.app`, press `⌘N` to create a scene, and
+  describe the video in the chat pane.
+- **From your repo:** Run `scenemux skill install` once, then ask Claude
+  Code or pi in your project to create a video. It builds the scene and runs
+  `scenemux open`, opening the app with a fork of that chat session.
+
+As the agent edits the scene, the player reloads in place. Scrub the
+timeline, press `A` to annotate frames that need changes, and press `⌘E`
+when you're ready to export.
+
+## Using the app
+
+Run `scenemux open [scene]` to open a scene in the app (launching it if
+needed). Opening the app from Finder or the Dock—or running `scenemux open`
+in a folder with no scene—restores your previous window. From an empty
+window, drop a scene file onto it, open one (`⌘O`), or start from the
+template (`⌘N`).
+
+Press `?` anywhere in the app to see all keyboard shortcuts.
+
+### Playback and live reload
+
+- **Transport:** `Space` plays or pauses, `←`/`→` steps a frame (`⇧` for a
+  second), `Home` jumps to the start, `[` and `]` jump between segments, and
+  `,` / `.` adjust playback speed.
+- **Looping:** Press `L` (or double-click a segment) to loop the current
+  segment. Shift-drag on the timeline to loop any range, drag its handles on
+  the ruler to adjust it, or press `I` / `O` to set in/out points (`Esc`
+  clears the range). Drag anywhere on the timeline to scrub.
+- **Zoom:** `⌘+` / `⌘−` zoom the stage, `⌘0` fits it to the window, and
+  dragging or scrolling pans while zoomed. Hold `Z` to inspect at 100%
+  around the pointer.
+- **Live reload:** Editing the scene or any file it loads reloads in place on
+  the same frame (`⌘R` reloads manually). If the new version fails to load,
+  the last working version stays on screen with the error beside it.
+
+### Annotations
+
+Press `A` to annotate the current frame—drag a region, click a point, or
+press `↵` for a timestamp-only note (`T` annotates the current frame from
+anywhere). Write your feedback in the card that opens:
+
+- `↵` sends the note straight to the agent chat.
+- `⌥↵` queues it above the composer so you can batch several notes, reopen
+  any of them by clicking, and send them together with **Send all** (after
+  any text in the composer). Queued notes stay marked on their frame while
+  paused.
+- `⌘⇧C` copies the note as Markdown.
+
+Each note includes the timestamp, frame number, segment, region, the DOM
+element under it, any `inspect()` lines from the scene, and a screenshot
+(the region at 2x, or the full frame with the point circled) saved under
+`$TMPDIR/scenemux/annotations/`.
+
+### Agent chat
+
+Each scene has a persistent chat pane backed by Claude Code (default) or pi
+(`SCENEMUX_AGENT=pi`).
+
+- **Session continuity:** Running `scenemux open` from inside a Claude Code
+  or pi session forks that session for a scene that doesn't have a chat yet,
+  carrying over the agent's context. Pass `--fork` to replace an existing
+  chat with a fork, or `--new-chat` to start fresh.
+- **Visual and error feedback:** Annotations sent to the chat carry their
+  screenshots (messages wait for screenshots to finish rendering). Errors
+  raised after an agent's edit are sent to it automatically during its turn,
+  and load errors also have a **Send to agent** button. The agent can inspect
+  frames on its own via a `frame` tool without moving your playhead; the
+  status line names the frame and lets you jump to it.
+- **Controls:** Pick the model and effort from the chip below the composer.
+  `⌘L` focuses the chat, `⌘\` hides or shows the chat pane, `⌘.` stops the
+  agent, and `⇧⌘N` starts a new chat (prompting for confirmation once a chat
+  has started).
+
+The app searches `PATH` and common install locations (`~/.local/bin`,
+`~/.claude/local`, `~/.bun/bin`, `~/.npm-global/bin`, `~/.volta/bin`,
+`/opt/homebrew/bin`, `/usr/local/bin`) for `claude` and `pi`, so it works
+even when launched from Finder. Set `SCENEMUX_CLAUDE` or `SCENEMUX_PI` to
+point to a specific executable.
+
+### Exporting
+
+Press `⌘E` to render from the app using the same pipeline as the CLI: an MP4
+of the full scene, current segment, or looped range (at the scene's frame
+rate or 30 fps, in 720p, 1080p, or 4K), a PNG of the current frame, or the
+single-file HTML build. Output goes to the scene's `out/` directory, with
+progress in the title bar. If the latest version of the scene fails to load,
+rendering waits until it is fixed.
+
+### Managing scenes
+
+The sidebar lists your scenes newest-first in a stable order (`⌘1`–`⌘9` or
+`⌃Tab` / `⌃⇧Tab` to switch, `⌃⌘S` to hide the sidebar). Scenes keep running
+in the background when you switch away—their agents continue working and
+files keep reloading—with a status line showing whether an agent is working,
+finished while hidden, or hit a load error.
+
+- **Archiving:** Click a row's archive button or press `⌘W` to move a scene
+  to **Archived** at the bottom of the sidebar and stop its agent. Nothing on
+  disk is deleted. Restore it—along with its chat—from the undo toast, from
+  Archived, or by opening it again.
+- **Idle cleanup:** A hidden scene with no active agent turn or render is
+  unloaded after 15 minutes and resumes where you left off when selected.
+- **Saved state:** Playback position, speed, loops, notes, chats, and the
+  sidebar list are stored in `~/Library/Application Support/scenemux/`.
+
+## CLI
+
+Most commands are run by the agent or from scripts, though you can run any of
+them directly:
 
 ```sh
 scenemux init my-video && cd my-video
@@ -55,129 +166,59 @@ scenemux stills scene.html 2 4.5       # out/still-2.png, out/still-4.5.png
 scenemux shot scene.html 4.5 out/x.png 100 200 640 360   # frame at 4.5 s with a region outlined
 scenemux video                         # out/scene.mp4
 scenemux video --start 4 --frames 90   # a short clip
-scenemux build                         # out/scene.html: watch-only player + scene, opens from disk
+scenemux build                         # out/scene.html: standalone watch-only player
 ```
 
-`scenemux --help` and `scenemux <command> --help` list every flag.
+Run `scenemux --help` or `scenemux <command> --help` for all flags.
 
-## Scenes
+## Scene format
 
-A scene is a 1920×1080 HTML page that defines:
+A scene is a 1920×1080 HTML page that can draw any moment on demand by
+defining a small set of globals:
 
-| Global                   | Required | Purpose                                                |
-| ------------------------ | -------- | ------------------------------------------------------ |
-| `seek(t)`                | yes      | Draw the frame at `t` seconds                          |
-| `DURATION`               | yes      | Length in seconds                                      |
-| `ready`                  |          | Promise: fonts and assets loaded, first frame drawn    |
-| `FPS`                    |          | Frame rate for the player and render (60)              |
-| `SEGMENTS`               |          | `[{ id, label, start, end }]` for the timeline         |
-| `NAME`                   |          | The video's file name without `.mp4` (the scene's)     |
-| `inspect(rect \| null)`  |          | Extra lines for annotations, e.g. the camera shot      |
+| Global                  | Required | Purpose                                                        |
+| ----------------------- | -------- | -------------------------------------------------------------- |
+| `seek(t)`               | yes      | Draw the frame at `t` seconds                                  |
+| `DURATION`              | yes      | Total length in seconds                                        |
+| `ready`                 |          | Promise that resolves once fonts, assets, and frame 0 are ready |
+| `FPS`                   |          | Frame rate for preview and rendering (default `60`)            |
+| `SEGMENTS`              |          | `[{ id, label, start, end }]` for timeline navigation          |
+| `NAME`                  |          | Output filename without `.mp4` (defaults to the scene's name)  |
+| `inspect(rect \| null)` |          | Extra context lines for annotations, e.g. the camera shot      |
 
-`seek` must depend on `t` alone: the renderer seeks frames out of order
-across several pages. `scenemux init` starts from a template with a
-timeline, a camera with named shots, captions and typing.
+`seek(t)` must depend on `t` alone—the renderer seeks frames out of order
+across parallel pages. `scenemux init` scaffolds a starting template with a
+timeline, named camera shots, captions, and typing animations.
 
-The scene is served from the git repository that holds it (or from its
-directory outside a repository), so it can link sibling directories such as an
-app mock. The rendering commands take `--root` to serve another directory.
+Scenes are served from the root of their git repository (or their own
+directory if not in a repo), so they can link sibling files like an app mock
+or stylesheet. Pass `--root` to rendering commands to serve another directory.
 
-## Player
-
-`scenemux open [scene]` shows the scene in the app's window, starting the
-app if it isn't running. A sidebar lists your scenes, the newest on top, in
-an order that switching doesn't change; ⌘1 to ⌘9 or ⌃Tab switch between
-them, and ⌃⌘S hides the sidebar. A row's archive button or ⌘W moves the
-scene to the Archived section at the bottom of the sidebar and stops its
-agent; nothing on disk changes. Undo in the toast that follows, picking it in
-Archived, or opening it again brings it back with its chat.
-Opening the app from Finder or the Dock, or `scenemux open` from a folder
-with no scene, brings the window back as it was. With no scene listed, drop
-one on the window, choose one (⌘O), or start a new one from the `scenemux
-init` template (⌘N).
-
-A scene keeps going while another is shown: its agent works on and it
-reloads when its files change. The row's second line says when the agent is
-working, has finished while the scene was hidden, or the scene failed to
-load. A scene left hidden for 15 minutes with
-no agent turn or render running is unloaded until it's picked again; its
-chat resumes where it was.
-
-The app keeps each scene's time, speed, loop, notes and chat, and the
-sidebar's scenes, in `~/Library/Application Support/scenemux/`.
-
-- Space plays, ←/→ step a frame (⇧: a second), [ and ] jump between segments,
-  L loops the current one (or double-click it on the timeline), and , and .
-  slow playback down or speed it up.
-- Drag on the timeline to scrub. Shift-drag loops any range, and dragging its
-  ends on the ruler adjusts it. I and O set the range's start and end at the
-  playhead; Esc clears it.
-- ⌘= and ⌘− zoom the stage, ⌘0 fits it, and drag or scroll pans a zoomed
-  scene. Hold Z to see the scene at 100% around the pointer.
-- The scene reloads in place when it or any file it loaded changes, and lands
-  on the same frame. If the new version fails to load, the app keeps showing
-  the last one that worked, with the error beside it.
-- Playback draws only the scene's own frames (60 a second by default), not
-  every display refresh, and stops while paused. The player sets
-  `data-scenemux="preview"` on the scene's `<html>`, so a scene can add hints
-  that only suit live playback, such as `will-change: transform` on its
-  camera layer.
-- **Annotations:** press A, then drag a region, click a point or press ↵ for
-  the time only (T notes the current frame from anywhere), and write the note in the card that opens beside the mark.
-  ↵ sends it to the chat, ⌘⇧C copies it, and ⌥↵ keeps it. Kept notes wait
-  above the chat's composer, where a click reopens a note's card, and Send all
-  sends them as one message after whatever the composer holds. They mark their
-  frame while the player is paused. A note is Markdown with its time, frame, segment, region,
-  the element under it, the scene's `inspect` lines and a screenshot: the
-  region at 2x, or the frame with the point circled, saved in
-  `$TMPDIR/scenemux/annotations/`.
-- **Render:** ⌘E renders the scene the way the CLI does: an MP4 of the
-  whole scene, the current segment or the looped range, at the scene's rate
-  or 30 fps, in 720p, 1080p or 4K; a PNG of the current frame; or the single-file HTML build. It
-  writes to the scene's `out/` and shows its progress in the title bar.
-  Rendering waits while the scene's latest version fails to load.
-- **Shortcuts:** ? lists the keyboard shortcuts. ⌘L focuses the chat, ⌘.
-  stops the agent and ⇧⌘N starts a new chat.
-
-## Chat
-
-The column beside the player has a chat with a Claude Code or pi agent
-working on the scene. Each scene keeps one chat across restarts.
-
-- `scenemux open` run from inside a Claude Code or pi session gives a scene
-  that has no chat yet a fork of that session, so the agent that wrote the
-  scene keeps its context. `--fork` replaces the scene's chat with a fork,
-  and `--new-chat` starts an empty one.
-- A new chat uses Claude Code. Set `SCENEMUX_AGENT=pi` for pi.
-- The chip under the composer picks the model and effort. New chat asks
-  first once the chat has started.
-- Annotations sent to the chat carry their screenshots; a message waits for
-  them to finish rendering. Errors from the scene
-  have a "Send to agent" button.
-- The agent sees the frames it works on through a `frame` tool, which renders
-  a frame or a region of it. The player stays put; the status line names the
-  frame and offers to jump to it.
-
-The app looks for `claude` and `pi` on PATH, then in the usual install places
-(`~/.local/bin`, `~/.claude/local`, `~/.bun/bin`, `~/.npm-global/bin`,
-`~/.volta/bin`, `/opt/homebrew/bin`, `/usr/local/bin`), which also covers an
-app started from Finder with a bare PATH. `SCENEMUX_CLAUDE` and
-`SCENEMUX_PI` name the executables directly.
+Preview playback only draws at the scene's own frame rate (60 fps by default)
+and stops while paused. The app sets `data-scenemux="preview"` on `<html>`,
+so a scene can scope live-preview hints like `will-change: transform` to the
+player without affecting renders.
 
 ## Rendering
 
-Each worker is a WebKit page (4 by default, `--workers`) that draws a
-contiguous run of frames into its own ffmpeg segment. The segments are joined
-without re-encoding. Frames are captured at 2x, downscaled at 16 bits per
-channel and dithered to 8-bit, so dark gradients don't band. Output is H.264,
-CRF 14, BT.709.
+`scenemux video` splits the timeline across parallel WebKit workers (4 by
+default, configurable with `--workers`). Each worker renders a contiguous
+range into its own `ffmpeg` segment, and the segments are joined without
+re-encoding. Frames are captured at 2x, downscaled at 16 bits per channel,
+and dithered to 8-bit so dark gradients don't band. Output is H.264, CRF 14,
+BT.709.
 
-## Agents
+## Agent skill
 
-The scenemux skill teaches a coding agent the scene contract and the
-workflow. `scenemux skill` prints it, and `scenemux skill install` installs
-it for Claude Code (`~/.claude/skills/scenemux`) and every pi profile
-(`~/.pi*/agent/skills/scenemux`). The installed skill is a stub that runs
-`scenemux skill`, so the instructions always match the installed binary. The
-install leaves alone a `scenemux` skill it didn't create. The app's chat
-gets the same instructions without it.
+scenemux ships a skill that teaches coding agents the scene contract and
+workflow:
+
+- `scenemux skill` prints the skill instructions.
+- `scenemux skill install` installs it for Claude Code
+  (`~/.claude/skills/scenemux`, or `$CLAUDE_CONFIG_DIR`) and every pi
+  profile (`~/.pi*/agent/skills/scenemux`).
+
+The installed skill is a small stub that runs `scenemux skill`, so it stays
+in sync with your installed binary (and won't overwrite a `scenemux` skill
+it didn't create). The app's built-in chat gets the same instructions
+automatically.
