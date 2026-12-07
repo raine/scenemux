@@ -304,9 +304,18 @@ impl Piece {
         let inset = (lh * 0.12).round();
         let pad = gpui::px(3.);
         for r in &self.chips {
-            let (Some(p), Some(q)) = (layout.position_for_index(r.start), layout.position_for_index(r.end)) else {
+            let (Some(mut p), Some(q)) = (layout.position_for_index(r.start), layout.position_for_index(r.end))
+            else {
                 continue;
             };
+            // An index where a line wraps maps to the end of the line above,
+            // but a chip starting there draws on the line below, where its
+            // first glyph is.
+            if let Some(next) = layout.position_for_index(r.start + 1)
+                && next.y > p.y
+            {
+                p = point(bounds.left(), next.y);
+            }
             let mut y = p.y;
             while y <= q.y {
                 let x0 = if y == p.y { p.x - pad } else { bounds.left() };
